@@ -165,6 +165,9 @@ class PlatformViewOHOSNapi {
   static napi_value nativeUpdateRefreshRate(
       napi_env env,
       napi_callback_info info);  // 设置刷新率
+  static napi_value nativeUpdateDisplayMetrics(napi_env env,
+                                               napi_callback_info info);
+
   static napi_value nativeUpdateSize(napi_env env,
                                      napi_callback_info info);  // 设置屏幕尺寸
   static napi_value nativeUpdateDensity(

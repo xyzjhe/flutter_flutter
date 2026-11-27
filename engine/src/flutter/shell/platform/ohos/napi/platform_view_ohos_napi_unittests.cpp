@@ -925,6 +925,33 @@ TEST_F(PlatformViewOHOSNapiTest, NativeUpdateSize) {
   EXPECT_EQ(PlatformViewOHOSNapi::display_height, 1080);
 }
 
+TEST_F(PlatformViewOHOSNapiTest, NativeUpdateDisplayMetricsArgFailure) {
+  EXPECT_EQ(PlatformViewOHOSNapi::nativeUpdateDisplayMetrics(nullptr, nullptr),
+            nullptr);
+  napi_env env = FakeNapiEnv();
+  StubNapiSetCbArgc(0);
+  EXPECT_EQ(PlatformViewOHOSNapi::nativeUpdateDisplayMetrics(env, nullptr),
+            nullptr);
+  StubNapiSetCbArgc(1);
+  StubNapiSetInt64Value(0);
+  EXPECT_EQ(PlatformViewOHOSNapi::nativeUpdateDisplayMetrics(env, nullptr),
+            nullptr);
+  StubNapiSetInt64Value(-1);
+  EXPECT_EQ(PlatformViewOHOSNapi::nativeUpdateDisplayMetrics(env, nullptr),
+            nullptr);
+  StubNapiFailCbInfo(napi_invalid_arg);
+  EXPECT_EQ(PlatformViewOHOSNapi::nativeUpdateDisplayMetrics(env, nullptr),
+            nullptr);
+  StubNapiFailCbInfo(napi_ok);
+  StubNapiFailInt64OnCall(1);
+  EXPECT_EQ(PlatformViewOHOSNapi::nativeUpdateDisplayMetrics(env, nullptr),
+            nullptr);
+  EXPECT_EQ(PlatformViewOHOSNapi::display_width, saved_display_width_);
+  EXPECT_EQ(PlatformViewOHOSNapi::display_height, saved_display_height_);
+  EXPECT_DOUBLE_EQ(PlatformViewOHOSNapi::display_density_pixels,
+                   saved_density_pixels_);
+}
+
 TEST_F(PlatformViewOHOSNapiTest, NativeUpdateDensity) {
   napi_env env = FakeNapiEnv();
   StubNapiSetCbArgc(1);

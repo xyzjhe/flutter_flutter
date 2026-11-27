@@ -5,6 +5,8 @@
 */
 
 import flutter, { WindowPositionResult as NativeWindowPositionResult } from 'libflutter.so';
+import display from '@ohos.display';
+import process from '@ohos.process';
 import common from '@ohos.app.ability.common';
 import Log from '../../util/Log';
 import resourceManager from '@ohos.resourceManager';
@@ -27,6 +29,21 @@ import BuildProfile from '../../../../../BuildProfile';
 import { Action } from '../engine/systemchannels/AccessibilityChannel';
 
 const TAG = "FlutterNapi";
+const MAX_NATIVE_REFRESH_RATE = 0x7fffffff;
+
+/**
+ * Whether a display sample can be forwarded to the native engine.
+ * Width and height must be positive safe integers, density a positive finite
+ * value, and refresh rate a finite value inside the native int range.
+ */
+function isAcceptableNativeDisplayMetrics(width: number, height: number,
+  densityPixels: number, refreshRate: number): boolean {
+  return Number.isSafeInteger(width) && width > 0 &&
+    Number.isSafeInteger(height) && height > 0 &&
+    Number.isFinite(densityPixels) && densityPixels > 0 &&
+    Number.isFinite(refreshRate) && refreshRate >= 1 &&
+    refreshRate <= MAX_NATIVE_REFRESH_RATE;
+}
 
 enum ContextType {
   APP_LIFECYCLE = 0,
@@ -137,6 +154,35 @@ export default class FlutterNapi {
    */
   updateRefreshRate(refreshRateFPS: number) {
     flutter.nativeUpdateRefreshRate(refreshRateFPS);
+  }
+
+  updateDisplayMetrics(): boolean {
+    const shellHolderId = this.nativeShellHolderId;
+    if (!shellHolderId || process.tid !== process.pid) {
+      return false;
+    }
+    return flutter.nativeUpdateDisplayMetrics(shellHolderId);
+  }
+
+  syncDisplayMetrics(displayInfo?: display.Display): boolean {
+    if (!this.nativeShellHolderId || process.tid !== process.pid) {
+      return false;
+    }
+    try {
+      const currentDisplay = displayInfo ?? display.getDefaultDisplaySync();
+      if (!isAcceptableNativeDisplayMetrics(currentDisplay.width, currentDisplay.height,
+        currentDisplay.densityPixels, currentDisplay.refreshRate)) {
+        Log.w(TAG, 'Skipping invalid display metrics sample');
+        return false;
+      }
+      this.updateRefreshRate(currentDisplay.refreshRate);
+      this.updateSize(currentDisplay.width, currentDisplay.height);
+      this.updateDensity(currentDisplay.densityPixels);
+      return this.updateDisplayMetrics();
+    } catch (error) {
+      Log.w(TAG, 'Unable to synchronize display metrics: ' + error);
+      return false;
+    }
   }
 
   /**
@@ -274,6 +320,7 @@ export default class FlutterNapi {
       return;
     }
     const shellHolderId: number = this.nativeShellHolderId as number;
+    this.syncDisplayMetrics();
     flutter.nativeRunBundleAndSnapshotFromLibrary(shellHolderId, bundlePath, entrypointFunctionName!,
       pathToEntrypointFunction!, assetManager, entrypointArgs);
     this.isRunningDart = true;
@@ -563,6 +610,7 @@ export default class FlutterNapi {
       this.nextSpawnNapi = null;
       return ret;
     }
+    this.syncDisplayMetrics();
     let flutterNapi = new FlutterNapi();
     let shellHolderId: number =
       flutter.nativeSpawn(this.nativeShellHolderId, entrypointFunctionName, pathToEntrypointFunction, initialRoute,
@@ -589,6 +637,7 @@ export default class FlutterNapi {
       this.nextSpawnNapi = null;
       return Promise.resolve(ret);
     }
+    this.syncDisplayMetrics();
     let flutterNapi = new FlutterNapi();
     return flutter.nativeSpawnAsync(this.nativeShellHolderId, entrypointFunctionName, pathToEntrypointFunction,
       initialRoute, entrypointArgs, flutterNapi).then((shellHolderId: number) => {
@@ -613,6 +662,7 @@ export default class FlutterNapi {
     if (this.nextSpawnNapi) {
       this.nextSpawnNapi.detachFromNativeAndReleaseResources();
     }
+    this.syncDisplayMetrics();
     let flutterNapi = new FlutterNapi();
     let shellHolderId: number =
       flutter.nativeSpawn(this.nativeShellHolderId, entrypointFunctionName, pathToEntrypointFunction, initialRoute,

@@ -58,6 +58,8 @@ export const nativeUpdateDensity: (
   densityPixels: number
 ) => void;
 
+export const nativeUpdateDisplayMetrics: (nativeShellHolderId: number) => boolean;
+
 /**
  * Initializes the Dart VM and Flutter engine.
  * @param context - The application context

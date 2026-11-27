@@ -21,6 +21,9 @@ static napi_value Init(napi_env env, napi_value exports) {
       DECLARE_NAPI_FUNCTION(
           "nativeUpdateRefreshRate",
           flutter::PlatformViewOHOSNapi::nativeUpdateRefreshRate),
+      DECLARE_NAPI_FUNCTION(
+          "nativeUpdateDisplayMetrics",
+          flutter::PlatformViewOHOSNapi::nativeUpdateDisplayMetrics),
       DECLARE_NAPI_FUNCTION("nativeUpdateSize",
                             flutter::PlatformViewOHOSNapi::nativeUpdateSize),
       DECLARE_NAPI_FUNCTION("nativeUpdateDensity",

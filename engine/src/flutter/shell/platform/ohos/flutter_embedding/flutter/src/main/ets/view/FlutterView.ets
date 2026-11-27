@@ -684,14 +684,30 @@ export class FlutterView implements HostVisibilityProvider {
       channel.updateWindowStatus(current);
     }
   }
+  private refreshDisplayInfo(): boolean {
+    try {
+      this.displayInfo = display.getDefaultDisplaySync();
+      return true;
+    } catch (error) {
+      Log.w(TAG, 'Unable to refresh display metrics: ' + error);
+      return false;
+    }
+  }
+
   private displayChangeCallback = (data: number) => {
     // Refresh the display info and keep the native system-density snapshot
     // in sync even when a custom DPI scale is active (see
     // onDevicePixelRatioChange for why the snapshot must track the current
     // system density). The viewport update below is still skipped for
     // custom DPI, but pointer mapping must not use a stale density.
-    this.displayInfo = display.getDefaultDisplaySync();
-    this.flutterEngine?.getFlutterNapi()?.updateDensity(this.displayInfo.densityPixels);
+    if (!this.refreshDisplayInfo()) {
+      return;
+    }
+    const flutterNapi = this.flutterEngine?.getFlutterNapi();
+    const displayUpdated = flutterNapi?.syncDisplayMetrics(this.displayInfo!) ?? false;
+    if (!displayUpdated && Number.isFinite(this.displayInfo!.densityPixels) && this.displayInfo!.densityPixels > 0) {
+      flutterNapi?.updateDensity(this.displayInfo!.densityPixels);
+    }
     // If DPI has been customized, do not process system DPI changes
     if (this.isDevicePixelRatioAdaptive) {
       Log.d(TAG, "Skipping display change callback due to custom DPI setting");
@@ -709,7 +725,9 @@ export class FlutterView implements HostVisibilityProvider {
       }
       this.onAreaChange(null);
     }
-    this.flutterEngine?.getFlutterNapi()?.updateRefreshRate(this.displayInfo?.refreshRate);
+    if (!displayUpdated) {
+      flutterNapi?.updateRefreshRate(this.displayInfo!.refreshRate);
+    }
   }
   private keyboardHeightChangeCallback = (data: number) => {
     Log.i(TAG, "keyboardHeightChangeCallback " + data);
@@ -1128,9 +1146,13 @@ export class FlutterView implements HostVisibilityProvider {
     flutterEngine.attachHost(this);
     this.flutterEngine?.getFlutterNapi().xComponentAttachFlutterEngine(this.id)
     this.isXComponentAttachedToEngine = true;
-    this.flutterEngine?.getFlutterNapi()?.updateRefreshRate(this.displayInfo!.refreshRate)
-    this.flutterEngine?.getFlutterNapi()?.updateSize(this.displayInfo!.width, this.displayInfo!.height)
-    this.flutterEngine?.getFlutterNapi()?.updateDensity(this.displayInfo!.densityPixels)
+    if (this.refreshDisplayInfo()) {
+      const flutterNapi = flutterEngine.getFlutterNapi();
+      if (!flutterNapi.syncDisplayMetrics(this.displayInfo!) &&
+        Number.isFinite(this.displayInfo!.densityPixels) && this.displayInfo!.densityPixels > 0) {
+        flutterNapi.updateDensity(this.displayInfo!.densityPixels);
+      }
+    }
     this.flutterEngine?.getFlutterNapi().enableFrameCache(this.frameCache);
     if (accessibility.isOpenAccessibilitySync()) {
       this.flutterEngine?.getFlutterNapi()?.accessibilityStateChange(true);

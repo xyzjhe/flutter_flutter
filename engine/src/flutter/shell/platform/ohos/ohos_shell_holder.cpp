@@ -519,6 +519,23 @@ void OHOSShellHolder::ConfigureShell(Shell* shell) {
   }
 }
 
+bool OHOSShellHolder::UpdateDisplayMetrics() {
+  if (!IsValid() || !napi_facade_) {
+    return false;
+  }
+  if (!shell_->GetTaskRunners()
+           .GetPlatformTaskRunner()
+           ->RunsTasksOnCurrentThread()) {
+    FML_LOG(WARNING)
+        << "Display metrics must be updated on the platform thread";
+    return false;
+  }
+  std::vector<std::unique_ptr<Display>> displays;
+  displays.push_back(std::make_unique<OHOSDisplay>(napi_facade_));
+  shell_->OnDisplayUpdates(std::move(displays));
+  return true;
+}
+
 void OHOSShellHolder::Launch(
     std::unique_ptr<OHOSAssetProvider> hap_asset_provider,
     const std::string& entrypoint,
