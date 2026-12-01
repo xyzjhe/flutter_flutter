@@ -78,6 +78,9 @@ void main() {
         maxHeight: 300.0,
       );
       expect(result.autoFit.scale, equals(1.0));
+      // A MainAxisSize.max Column always fills the available height even
+      // when its children are smaller, so the node itself stays at the
+      // full available height (full-bleed semantics preserved).
       expect(result.autoFit.size.height, equals(300.0));
       expect(result.flex.hasOverflow, isFalse);
     });
@@ -125,7 +128,9 @@ void main() {
       expect(result.flex.hasOverflow, isTrue);
       expect(result.flex.overflow, moreOrLessEquals(100.0));
 
-      // Debug mode: scale stays at 1.0 (no visual scaling).
+      // Debug mode: scale stays at 1.0 (no visual scaling); a clipping
+      // Column still reports the constraint height, so the node keeps the
+      // full available height.
       expect(result.autoFit.scale, equals(1.0));
       expect(result.autoFit.size.height, equals(300.0));
     });
@@ -336,7 +341,7 @@ void main() {
   });
 
   group('RenderAutoFitScale — dry layout', () {
-    test('computeDryLayout returns available area when maxHeight is finite', () {
+    test('computeDryLayout returns child size when maxHeight is finite and child is smaller', () {
       final child = RenderConstrainedBox(
         additionalConstraints: const BoxConstraints.tightFor(width: 100.0, height: 200.0),
       );
@@ -346,9 +351,9 @@ void main() {
       final Size drySize = autoFit.getDryLayout(
         const BoxConstraints(maxWidth: 300.0, maxHeight: 400.0),
       );
-      // performLayout sets size = constrainDimensions(maxWidth, maxHeight).
-      // computeDryLayout must return the same.
-      expect(drySize, equals(const Size(300.0, 400.0)));
+      // performLayout sizes to the constrained child size (100×200) when
+      // the child fits; computeDryLayout mirrors that.
+      expect(drySize, equals(const Size(100.0, 200.0)));
     });
 
     test('computeDryLayout returns constraints.smallest when child is null', () {
@@ -402,6 +407,63 @@ void main() {
 
       final result = BoxHitTestResult();
       expect(autoFit.hitTestChildren(result, position: Offset.zero), isFalse);
+    });
+  });
+
+  group('RenderAutoFitScale — fixed-height inner overflow', () {
+    // A smaller-than-screen fixed-height child whose inner Column overflows
+    // truncates inside the fixed-height descendant, not at the page level:
+    // the gate in _findRootVerticalFlexOverflow treats it as no overflow in
+    // ALL modes, so geometry stays identical between debug and release.
+    ({RenderAutoFitScale autoFit, RenderFlex flex}) buildFixedBoxWithInnerOverflow() {
+      final flex = RenderFlex(
+        direction: Axis.vertical,
+        textDirection: TextDirection.ltr,
+        children: <RenderBox>[
+          RenderConstrainedBox(additionalConstraints: const BoxConstraints.tightFor(height: 170.0)),
+          RenderConstrainedBox(additionalConstraints: const BoxConstraints.tightFor(height: 170.0)),
+        ],
+      );
+      final fixed = RenderConstrainedBox(
+        additionalConstraints: const BoxConstraints.tightFor(width: 300.0, height: 280.0),
+        child: flex,
+      );
+      final autoFit = RenderAutoFitScale(minScaleFactor: 0.5, debugLabel: 'test');
+      autoFit.child = fixed;
+
+      layout(autoFit, constraints: const BoxConstraints(maxWidth: 300.0, maxHeight: 600.0));
+      return (autoFit: autoFit, flex: flex);
+    }
+
+    test('reports the child size and no scaling in debug mode', () {
+      final ({RenderAutoFitScale autoFit, RenderFlex flex}) result =
+          buildFixedBoxWithInnerOverflow();
+      expect(result.flex.hasOverflow, isTrue);
+      expect(result.autoFit.scale, equals(1.0));
+      expect(result.autoFit.size, equals(const Size(300.0, 280.0)));
+    });
+
+    test('debug and release geometry are identical for inner overflow', () {
+      // Release path (release would re-layout + scale on page-level
+      // overflow): the inner-overflow gate must keep the node reporting the
+      // constrained child size, not the full available area.
+      final ({RenderAutoFitScale autoFit, RenderFlex flex}) debugResult =
+          buildFixedBoxWithInnerOverflow();
+
+      RenderAutoFitScale.debugScaleOverride = true;
+      addTearDown(() {
+        RenderAutoFitScale.debugScaleOverride = null;
+      });
+      final ({RenderAutoFitScale autoFit, RenderFlex flex}) releaseResult =
+          buildFixedBoxWithInnerOverflow();
+
+      expect(releaseResult.autoFit.scale, equals(1.0));
+      expect(releaseResult.autoFit.size, equals(debugResult.autoFit.size));
+      expect(releaseResult.autoFit.size, equals(const Size(300.0, 280.0)));
+      // The release layout pass must not have re-laid the child out with
+      // enlarged constraints: the inner Flex keeps its (still overflowing)
+      // layout from the measurement pass.
+      expect(releaseResult.flex.size.height, equals(280.0));
     });
   });
 

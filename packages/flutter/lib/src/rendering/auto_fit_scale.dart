@@ -107,14 +107,28 @@ class RenderAutoFitScale extends RenderProxyBox {
     if (child == null) {
       return constraints.smallest;
     }
-    // performLayout always sets size to the available area (maxWidth ×
-    // maxHeight when finite, or the child's size when maxHeight is infinite).
-    // Dry layout can't do the two-pass measurement, but it must return the
-    // same size that performLayout would produce.
+    // Dry layout cannot run the two-pass overflow detection, so it mirrors
+    // the size rule of performLayout using the dry child size instead: a
+    // child that fills the available height yields the available area
+    // (matching both the fill and the release-scale path), a genuinely
+    // smaller child yields its constrained size (matching the no-overflow
+    // path). Because a dry child result is always constrained to
+    // maxHeight, a clipping Flex and a filling one are indistinguishable
+    // here — both map to the available area, which is also what
+    // performLayout produces in both cases, so dry and wet layout agree.
     if (!constraints.maxHeight.isFinite) {
       return child!.getDryLayout(constraints);
     }
-    return constraints.constrainDimensions(constraints.maxWidth, constraints.maxHeight);
+    final Size dryChild = child!.getDryLayout(_relaxedConstraints(constraints));
+    if (dryChild.height >= constraints.maxHeight - precisionErrorTolerance) {
+      // Fills (or would exceed) the available height — including a
+      // silently-clipping Flex, which is clipped to maxHeight in dry
+      // layout just as in wet layout.
+      return constraints.constrainDimensions(constraints.maxWidth, constraints.maxHeight);
+    }
+    // A genuinely smaller child: performLayout sizes to the (constrained)
+    // child size.
+    return constraints.constrain(dryChild);
   }
 
   @override
@@ -162,16 +176,30 @@ class RenderAutoFitScale extends RenderProxyBox {
     final BoxConstraints relaxedConstraints = _relaxedConstraints(constraints);
     child.layout(relaxedConstraints, parentUsesSize: true);
 
-    final double? overflowAmount = _findRootVerticalFlexOverflow(child);
+    final double? overflowAmount = _findRootVerticalFlexOverflow(child, maxHeight);
     final double naturalHeight = maxHeight + (overflowAmount ?? 0.0);
 
     // Step 2: No overflow — the child is already laid out with the
     // (nudged) constraints that preserve minHeight semantics, so no
-    // additional layout pass is needed.
+    // additional layout pass is needed. If the child fills the available
+    // height (the usual full-bleed route content case, or any child whose
+    // overflow-free layout already clamps to maxHeight), keep sizing to
+    // the available area. A genuinely smaller child keeps its own
+    // (constrained) size instead, so that ancestors anchoring content
+    // based on this child's size (e.g. Align.bottomCenter +
+    // FractionalTranslation in route transitions) see the same geometry
+    // as without this node in the tree. computeDryLayout mirrors this
+    // rule with the dry child size.
+    final Size childSize;
+    if (child.size.height >= maxHeight - precisionErrorTolerance) {
+      childSize = constraints.biggest;
+    } else {
+      childSize = constraints.constrain(child.size);
+    }
     if (overflowAmount == null || overflowAmount <= precisionErrorTolerance) {
       _scale = 1.0;
       _lastLoggedScale = 1.0;
-      size = constraints.constrainDimensions(constraints.maxWidth, maxHeight);
+      size = childSize;
       return;
     }
 
@@ -197,7 +225,10 @@ class RenderAutoFitScale extends RenderProxyBox {
     // the scaling action differs.
     if (!_shouldScale) {
       _scale = 1.0;
-      size = constraints.constrainDimensions(constraints.maxWidth, maxHeight);
+      // Same size semantics (fill → available area, smaller child →
+      // constrained child size) as the no-overflow branch above, so
+      // debug/profile geometry matches release before scaling applies.
+      size = childSize;
       return;
     }
 
@@ -248,13 +279,23 @@ class RenderAutoFitScale extends RenderProxyBox {
   ///
   /// Taking the max (equivalent to the smallest scale factor) matches the
   /// old dynamic DPI scheme's aggregation across all samples.
-  double? _findRootVerticalFlexOverflow(RenderObject node) {
+  ///
+  /// A child that does not fill [maxHeight] truncates *inside* a
+  /// fixed-height descendant (e.g. a 280px bottom sheet whose inner Column
+  /// exits 280) rather than at the page level: the screen still has room,
+  /// so that is not a screen-capacity overflow and no overflow is
+  /// reported. Page-level truncation always fills maxHeight.
+  double? _findRootVerticalFlexOverflow(RenderObject node, double maxHeight) {
     double? maxOverflow;
     _visitRootVerticalFlexes(node, (RenderFlex flex) {
       if (flex.hasOverflow && flex.overflow > (maxOverflow ?? 0.0)) {
         maxOverflow = flex.overflow;
       }
     });
+    if (node is RenderBox && node.size.height < maxHeight - precisionErrorTolerance) {
+      // Fixed-height inner overflow, not a page-level problem.
+      return null;
+    }
     return maxOverflow;
   }
 
