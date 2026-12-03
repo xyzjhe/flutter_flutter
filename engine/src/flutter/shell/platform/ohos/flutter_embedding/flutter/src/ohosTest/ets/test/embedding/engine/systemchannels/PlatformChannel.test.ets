@@ -227,7 +227,7 @@ export default function platformChannelTest() {
       expect(r).assertEqual(HapticFeedbackType.STANDARD);
     });
 
-    it('returns STANDARD for each valid type', Level.LEVEL1, () => {
+    it('preserves each valid type', Level.LEVEL1, () => {
       const channel = getPlatformChannel();
       const types: Array<string> = [
         HapticFeedbackType.STANDARD,
@@ -235,6 +235,9 @@ export default function platformChannelTest() {
         HapticFeedbackType.MEDIUM_IMPACT,
         HapticFeedbackType.HEAVY_IMPACT,
         HapticFeedbackType.SELECTION_CLICK,
+        HapticFeedbackType.SUCCESS_NOTIFICATION,
+        HapticFeedbackType.WARNING_NOTIFICATION,
+        HapticFeedbackType.ERROR_NOTIFICATION
       ];
       for (let i = 0; i < types.length; i++) {
         expect(channel.getFeedbackTypeFromValue(types[i])).assertEqual(types[i]);

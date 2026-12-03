@@ -24,6 +24,7 @@ import FlutterManager from '../embedding/ohos/FlutterManager';
 import pasteboard from '@ohos.pasteboard';
 import Log from '../util/Log';
 import vibrator from '@ohos.vibrator';
+import deviceInfo from '@ohos.deviceInfo';
 import window from '@ohos.window';
 import common from '@ohos.app.ability.common';
 import { MethodResult } from './common/MethodChannel';
@@ -171,6 +172,22 @@ export interface PlatformPluginDelegate {
  */
 export class PlatformPluginCallback implements PlatformMessageHandler {
   private static TAG = "PlatformPluginCallback";
+
+  /** Vibrator APIs belong to this system capability. */
+  private static readonly VIBRATOR_SYSCAP = 'SystemCapability.Sensors.MiscDevice';
+  /**
+   * Preset effects and VibratePreset.intensity are both available from this API on,
+   * the level the OHOS embedding is built against. Below it every type runs the
+   * timed vibration.
+   */
+  private static readonly PRESET_EFFECT_API = 12;
+  /** haptic.notice.success / warning / fail start at API 18. */
+  private static readonly NOTICE_EFFECT_API = 18;
+  /** VibrateAttribute.deviceId starts at API 19. */
+  private static readonly DEVICE_ID_API = 19;
+  /** Original duration of HapticFeedbackType.STANDARD. */
+  private static readonly STANDARD_DURATION = 75;
+
   /** The PlatformPlugin instance this callback is associated with. */
   platform: PlatformPlugin | null = null;
   /** The main window for system UI operations. */
@@ -195,6 +212,10 @@ export class PlatformPluginCallback implements PlatformMessageHandler {
   currentTheme: SystemChromeStyle | null = null;
   /** The FlutterView instance for padding control. */
   flutterView: FlutterView | null = null;
+  /** canIUse(SystemCapability.Sensors.MiscDevice), read once. */
+  private vibratorEnabled: boolean | null = null;
+  /** isSupportEffect result per effect id, including an in-flight query. */
+  private readonly effectSupport: Map<string, Promise<boolean>> = new Map();
 
   /**
    * Plays a system sound.
@@ -205,31 +226,150 @@ export class PlatformPluginCallback implements PlatformMessageHandler {
 
   /**
    * Triggers haptic feedback vibration.
+   * Impacts and selection clicks are touch feedback. Notices are notification
+   * feedback, so they follow the notification vibration switch, as does the
+   * timed vibration they fall back to.
    * @param feedbackType - The type of haptic feedback
    */
   async vibrateHapticFeedback(feedbackType: HapticFeedbackType) {
+    const touch: vibrator.Usage = 'touch';
+    const notification: vibrator.Usage = 'notification';
     switch (feedbackType) {
       case HapticFeedbackType.STANDARD:
-        await vibrator.startVibration({ type: 'time', duration: 75 },
-          { id: 0, usage: 'touch' });
+        await this.vibrateTime(PlatformPluginCallback.STANDARD_DURATION, touch);
         break;
       case HapticFeedbackType.LIGHT_IMPACT:
-        await vibrator.startVibration({ type: 'time', duration: 25 },
-          { id: 0, usage: 'touch' });
+        await this.vibratePreset('haptic.effect.soft',
+          PlatformPluginCallback.PRESET_EFFECT_API, 25, touch, 50);
         break;
       case HapticFeedbackType.MEDIUM_IMPACT:
-        await vibrator.startVibration({ type: 'time', duration: 150 },
-          { id: 0, usage: 'touch' });
+        await this.vibratePreset('haptic.effect.hard',
+          PlatformPluginCallback.PRESET_EFFECT_API, 150, touch, 60);
         break;
       case HapticFeedbackType.HEAVY_IMPACT:
-        await vibrator.startVibration({ type: 'time', duration: 300 },
-          { id: 0, usage: 'touch' });
+        await this.vibratePreset('haptic.effect.hard',
+          PlatformPluginCallback.PRESET_EFFECT_API, 300, touch, 100);
         break;
       case HapticFeedbackType.SELECTION_CLICK:
-        await vibrator.startVibration({ type: 'time', duration: 100 },
-          { id: 0, usage: 'touch' });
+        await this.vibratePreset('haptic.clock.timer', PlatformPluginCallback.PRESET_EFFECT_API,
+          100, touch);
+        break;
+      case HapticFeedbackType.SUCCESS_NOTIFICATION:
+        await this.vibratePreset('haptic.notice.success',
+          PlatformPluginCallback.NOTICE_EFFECT_API, PlatformPluginCallback.STANDARD_DURATION, notification);
+        break;
+      case HapticFeedbackType.WARNING_NOTIFICATION:
+        await this.vibratePreset('haptic.notice.warning',
+          PlatformPluginCallback.NOTICE_EFFECT_API, PlatformPluginCallback.STANDARD_DURATION, notification);
+        break;
+      case HapticFeedbackType.ERROR_NOTIFICATION:
+        await this.vibratePreset('haptic.notice.fail',
+          PlatformPluginCallback.NOTICE_EFFECT_API, PlatformPluginCallback.STANDARD_DURATION, notification);
         break;
     }
+  }
+
+  /**
+   * Plays one preset under the given usage.
+   * Below PRESET_EFFECT_API every type runs the timed vibration, as it does when
+   * the effect itself needs a newer API. From there on the order follows the
+   * vibrator guide: system capability, then vibrator.isSupportEffect. The original
+   * timed vibration also runs when the effect is unavailable or a call rejects.
+   * Missing intensity support is not a fallback; the system uses its default.
+   */
+  private async vibratePreset(
+    effectId: string,
+    minApiVersion: number,
+    fallbackDuration: number,
+    usage: vibrator.Usage,
+    intensity?: number,
+  ): Promise<void> {
+    if (!this.isVibratorEnabled()) {
+      return;
+    }
+    // OpenHarmony base APIs (since N) use sdkApiVersion. apiAvailable is API 26+.
+    const apiVersion = deviceInfo.sdkApiVersion;
+    if (apiVersion < PlatformPluginCallback.PRESET_EFFECT_API || apiVersion < minApiVersion) {
+      await this.vibrateTime(fallbackDuration, usage);
+      return;
+    }
+
+    try {
+      if (await this.queryEffectSupport(effectId)) {
+        await this.startPresetVibration(effectId, usage, intensity);
+        return;
+      }
+    } catch (error) {
+      Log.w(
+        PlatformPluginCallback.TAG,
+        `Failed to use preset haptic effect ${effectId}: ${JSON.stringify(error)}`,
+      );
+    }
+
+    await this.vibrateTime(fallbackDuration, usage);
+  }
+
+  private isVibratorEnabled(): boolean {
+    if (this.vibratorEnabled === null) {
+      this.vibratorEnabled = canIUse(PlatformPluginCallback.VIBRATOR_SYSCAP);
+      if (!this.vibratorEnabled) {
+        Log.w(PlatformPluginCallback.TAG, `Vibrator syscap unavailable: ${PlatformPluginCallback.VIBRATOR_SYSCAP}`);
+      }
+    }
+    return this.vibratorEnabled;
+  }
+
+  private queryEffectSupport(effectId: string): Promise<boolean> {
+    const cached = this.effectSupport.get(effectId);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const pending = vibrator.isSupportEffect(effectId).catch((error: BusinessError) => {
+      this.effectSupport.delete(effectId);
+      throw error as Error;
+    });
+    this.effectSupport.set(effectId, pending);
+    return pending;
+  }
+
+  /**
+   * deviceId is optional and defaults to -1 (the local device). From API 19 it is passed
+   * explicitly, because the vibrator NAPI layer logs an error-level line for every
+   * optional property that is absent. Older systems do not know the property, so it is
+   * left out there.
+   */
+  private static vibrateAttribute(usage: vibrator.Usage): vibrator.VibrateAttribute {
+    if (deviceInfo.sdkApiVersion < PlatformPluginCallback.DEVICE_ID_API) {
+      return { id: 0, usage: usage };
+    }
+    return { id: 0, usage: usage, deviceId: -1 };
+  }
+
+  private async startPresetVibration(effectId: string, usage: vibrator.Usage,
+    intensity?: number): Promise<void> {
+    if (intensity !== undefined) {
+      await vibrator.startVibration(
+        { type: 'preset', effectId: effectId, count: 1, intensity: intensity },
+        PlatformPluginCallback.vibrateAttribute(usage),
+      );
+      return;
+    }
+    await vibrator.startVibration(
+      { type: 'preset', effectId: effectId, count: 1 },
+      PlatformPluginCallback.vibrateAttribute(usage),
+    );
+  }
+
+  private async vibrateTime(duration: number, usage: vibrator.Usage): Promise<void> {
+    // STANDARD reaches this method directly, so the capability check cannot live in
+    // vibratePreset alone.
+    if (!this.isVibratorEnabled()) {
+      return;
+    }
+    await vibrator.startVibration(
+      { type: 'time', duration: duration },
+      PlatformPluginCallback.vibrateAttribute(usage),
+    );
   }
 
   /**
