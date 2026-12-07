@@ -6,6 +6,12 @@
 """SDK unit-test dashboard collector: one aggregate record per test round,
 plus OBS daily-file archiving (--archive).
 
+PR gate runs collect nothing: when the gate platform exports PR_URL (a
+merge-request round), main() exits before any scan/aggregate/archive, so
+the dashboard keeps daily-build rounds only -- the same policy as the
+CPF-Flutter/tests collector. prNo/prUrl field support stays in the code
+(reversible).
+
 Contract schema (vendored, keep in sync with CPF-Flutter/tests docs):
 ci/resources/framework-data.schema.json
 
@@ -859,6 +865,17 @@ def run_collect(log_dir, args, notes):
 def main(argv=None):
     args = build_parser().parse_args(argv)
     notes = []
+    # PR gate runs collect nothing: when the gate platform exports PR_URL
+    # (a merge-request round), exit before any scan/aggregate/archive so
+    # the dashboard keeps daily-build rounds only -- the same policy as
+    # the CPF-Flutter/tests collector gate. The prNo/prUrl field support
+    # stays in the code, so re-enabling PR-gate collection is a revert of
+    # this one gate.
+    pr_no = extract_pr_no()
+    if pr_no:
+        print('skip: PR gate run (PR_URL merge request %s), dashboard '
+              'collection disabled for PR-gate rounds' % pr_no)
+        return 0
     log_dir = resolve_log_dir(args.log_dir)
     if not log_dir.is_dir():
         print('skip: unit-test log dir not found: %s' % log_dir)
