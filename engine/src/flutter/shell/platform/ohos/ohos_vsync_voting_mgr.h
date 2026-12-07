@@ -115,6 +115,12 @@ class OhosVsyncVotingMgr {
  private:
   void ParseFramesCfgImpl();
 
+  // Mirrors switch_status_ into OhosAppFrameworkTypeRecorder (the LTPO field
+  // of the app-framework-type). Called at every exit of ParseFramesCfg() so
+  // all switch_status_ branches (lib-null/OFF, already-init, asset-null/ON,
+  // json-parsed ON|OFF) keep the recorder in sync. Idempotent.
+  void RecordLtpoFieldToRecorder();
+
   bool ParseFramesConfigJson(const char* data, int size, Json::Value& root);
 
   void ApplyTranslateConfig(const Json::Value& root);

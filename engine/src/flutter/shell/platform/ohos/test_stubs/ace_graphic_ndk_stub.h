@@ -4,8 +4,8 @@
  * found in the LICENSE_HW file.
  */
 
-#ifndef FLUTTER_SHELL_PLATFORM_OHOS_TESTING_ACE_GRAPHIC_NDK_STUB_H_
-#define FLUTTER_SHELL_PLATFORM_OHOS_TESTING_ACE_GRAPHIC_NDK_STUB_H_
+#ifndef FLUTTER_SHELL_PLATFORM_OHOS_TEST_STUBS_ACE_GRAPHIC_NDK_STUB_H_
+#define FLUTTER_SHELL_PLATFORM_OHOS_TEST_STUBS_ACE_GRAPHIC_NDK_STUB_H_
 
 #include <stdint.h>
 
@@ -24,6 +24,7 @@ struct GraphicStubState {
   int32_t mouse_button = 0;
   int32_t mouse_action = 0;
   const char* framework_type = "";
+  char last_set_framework_type[64]{};  // captured SET_APP_FRAMEWORK_TYPE arg
   int engaged = 0;
   int from_native_window_buffer_fail = 0;
   int vsync_request_fail = 0;
@@ -80,6 +81,7 @@ class GraphicStubKnobGuard {
 #define g_stub_source_type g_graphic_stub.source_type
 #define g_stub_buffer_queue_size g_graphic_stub.buffer_queue_size
 #define g_stub_framework_type g_graphic_stub.framework_type
+#define g_stub_last_set_framework_type g_graphic_stub.last_set_framework_type
 #define g_stub_graphic_engaged g_graphic_stub.engaged
 #define g_from_native_window_buffer_fail \
   g_graphic_stub.from_native_window_buffer_fail
@@ -91,4 +93,4 @@ extern int g_stub_graphic_engaged_c_dummy;
 
 #endif  // __cplusplus
 
-#endif  // FLUTTER_SHELL_PLATFORM_OHOS_TESTING_ACE_GRAPHIC_NDK_STUB_H_
+#endif  // FLUTTER_SHELL_PLATFORM_OHOS_TEST_STUBS_ACE_GRAPHIC_NDK_STUB_H_
