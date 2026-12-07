@@ -50,6 +50,8 @@ class OHOSNativeWindow : public fml::RefCountedThreadSafe<OHOSNativeWindow> {
 
   ~OHOSNativeWindow();
 
+  void MaybeReportFrameworkType();
+
   FML_FRIEND_MAKE_REF_COUNTED(OHOSNativeWindow);
   FML_FRIEND_REF_COUNTED_THREAD_SAFE(OHOSNativeWindow);
   FML_DISALLOW_COPY_AND_ASSIGN(OHOSNativeWindow);

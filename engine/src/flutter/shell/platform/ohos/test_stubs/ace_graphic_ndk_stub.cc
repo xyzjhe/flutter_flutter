@@ -714,9 +714,15 @@ int32_t __wrap_OH_NativeWindow_NativeWindowHandleOpt(OHNativeWindow* window,
         break;
       }
       case SET_APP_FRAMEWORK_TYPE: {
-        char* framework_type = va_arg(args, char*);
-        ret = __real_OH_NativeWindow_NativeWindowHandleOpt(window, code,
-                                                           framework_type);
+        // Deliberately NOT forwarded to __real_ when the stub is disengaged:
+        // OHOSNativeWindow's ctor reports the framework type, and unit tests
+        // construct windows with fake (non-null) handles without engaging
+        // the stub -- a forwarded call would dereference a fake window and
+        // crash. No legacy test relies on real forwarding of this code (it
+        // only started being called by the framework-type recorder). The
+        // engaged branch below captures the argument for assertions.
+        va_arg(args, char*);  // consume the argument
+        ret = 0;
         break;
       }
       case GET_APP_FRAMEWORK_TYPE: {
@@ -756,7 +762,9 @@ int32_t __wrap_OH_NativeWindow_NativeWindowHandleOpt(OHNativeWindow* window,
         }
         ret = 0;
       } else if (code == SET_APP_FRAMEWORK_TYPE) {
-        (void)va_arg(args, char*);
+        const char* ft = va_arg(args, char*);
+        snprintf(g_stub_last_set_framework_type,
+                 sizeof(g_stub_last_set_framework_type), "%s", ft ? ft : "");
         ret = (g_stub_graphic_fail_mask & kStubFailSetAppFrameworkType) ? 1 : 0;
       } else if (code == GET_BUFFERQUEUE_SIZE) {
         int32_t* value = va_arg(args, int32_t*);

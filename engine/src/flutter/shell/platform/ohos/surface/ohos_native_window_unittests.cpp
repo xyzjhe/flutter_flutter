@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 #include "flutter/fml/log_settings.h"
 #include "flutter/fml/memory/ref_counted.h"
+#include "flutter/shell/platform/ohos/ohos_app_framework_type_recorder.h"
 #include "flutter/shell/platform/ohos/surface/ohos_native_window.h"
 #include "flutter/shell/platform/ohos/test_stubs/ace_graphic_ndk_stub.h"
 #include "flutter/shell/platform/ohos/test_stubs/fake_handle.h"
@@ -41,6 +42,25 @@ TEST(OHOSNativeWindow, FakeWindowFlagRoundTrip) {
   EXPECT_TRUE(fake->IsFakeWindow());
   auto real = fml::MakeRefCounted<OHOSNativeWindow>(kFakeHandle, false);
   EXPECT_FALSE(real->IsFakeWindow());
+}
+
+// Pins the reporting location: the 1-arg ctor reports the framework type for
+// every non-null window (onscreen AND offscreen paths). The 2-arg ctor (fake
+// windows) must NOT report. Reset the recorder so the LTPO state is
+// deterministic regardless of test order.
+TEST(OHOSNativeWindow, ConstructorReportsFrameworkType) {
+  OhosAppFrameworkTypeRecorder::ResetInstance();
+  {
+    GraphicStubKnobGuard guard;
+    auto window = fml::MakeRefCounted<OHOSNativeWindow>(kFakeHandle);
+    EXPECT_STREQ(g_stub_last_set_framework_type, "E_LTPO");
+  }
+  {
+    GraphicStubKnobGuard guard;
+    auto fake = fml::MakeRefCounted<OHOSNativeWindow>(kFakeHandle, true);
+    EXPECT_STREQ(g_stub_last_set_framework_type, "");
+  }
+  OhosAppFrameworkTypeRecorder::ResetInstance();
 }
 
 TEST(OHOSNativeWindow, GetSizeReturnsConfiguredGeometry) {

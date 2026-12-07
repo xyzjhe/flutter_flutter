@@ -15,6 +15,7 @@
 #include "flutter/fml/logging.h"
 #include "flutter/fml/trace_event.h"
 #include "flutter/shell/platform/ohos/napi/platform_view_ohos_napi.h"
+#include "flutter/shell/platform/ohos/ohos_app_framework_type_recorder.h"
 
 namespace flutter {
 
@@ -556,17 +557,43 @@ void OhosVsyncVotingMgr::ParseTranslate(const Json::Value& arr) {
   }
 }
 
+void OhosVsyncVotingMgr::RecordLtpoFieldToRecorder() {
+  std::shared_ptr<OhosAppFrameworkTypeRecorder> recorder =
+      OhosAppFrameworkTypeRecorder::GetInstance();
+  if (recorder == nullptr) {
+    return;
+  }
+  switch (switch_status_) {
+    case LTPOSwitchState::LTPO_SWITCH_ON:
+      recorder->EnableLtpo();
+      break;
+    case LTPOSwitchState::LTPO_SWITCH_OFF:
+      recorder->DisableLtpo();
+      break;
+    case LTPOSwitchState::LTPO_SWITCH_NOT_INIT:
+      // LTPO state not determined yet; leave the recorder's LTPO dimension
+      // unset. Not expected inside ParseFramesCfg(), but stay defensive.
+      FML_LOG(WARNING) << "RecordLtpoFieldToRecorder: switch_status_ is "
+                          "NOT_INIT, skip recording";
+      break;
+  }
+}
+
 void OhosVsyncVotingMgr::ParseFramesCfg() {
+  TRACE_EVENT0("flutter", "ParseFramesCfg");
   if (lib_native_vsync_handle_ == nullptr) {
     FML_LOG(ERROR) << "libHandle is null";
     switch_status_ = LTPOSwitchState::LTPO_SWITCH_OFF;
+    RecordLtpoFieldToRecorder();
     return;
   }
 
   if (is_frames_config_file_init_) {
     FML_LOG(ERROR) << "framesconfig file has been initiallized";
     // switch_status_ has already been set once; there's no need to set it
-    // again.
+    // again. Re-mirror it to the recorder (idempotent) so the LTPO field
+    // stays in sync regardless of which branch ran the first time.
+    RecordLtpoFieldToRecorder();
     return;
   }
 
@@ -582,11 +609,13 @@ void OhosVsyncVotingMgr::ParseFramesCfg() {
   if (asset_provider_ == nullptr) {
     FML_LOG(WARNING)
         << "asset_provider is null, skip reading framesconfig.json";
+    RecordLtpoFieldToRecorder();
     return;
   }
 
   // Apply optional escape-hatch configuration.
   ParseFramesCfgImpl();
+  RecordLtpoFieldToRecorder();
   return;
 }
 
@@ -698,6 +727,10 @@ void OhosVsyncVotingMgr::SetAssetProvider(
 void OhosVsyncVotingMgr::SetPlatformViewExist(bool is_exist) {
   if (is_platformview_exist_.load() != is_exist) {
     is_platformview_exist_.store(is_exist);
+    TRACE_EVENT1("flutter", "SetPlatformViewExist", "exist",
+                 is_exist ? "true" : "false");
+    FML_LOG(WARNING) << "SetPlatformViewExist -> "
+                     << (is_exist ? "true" : "false");
   }
   return;
 }

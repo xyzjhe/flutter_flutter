@@ -89,7 +89,6 @@ export default class FlutterEngineGroup {
         engine.getNavigationChannel()?.setInitialRoute(initialRoute);
       }
       engine.getDartExecutor().executeDartEntrypoint(dartEntrypoint, dartEntrypointArgs);
-      engine.prefetchFramesCfg();
     } else {
       engine = this.activeEngines[0]
         .spawn(
@@ -141,7 +140,6 @@ export default class FlutterEngineGroup {
         engine.getNavigationChannel()?.setInitialRoute(initialRoute);
       }
       engine.getDartExecutor().executeDartEntrypoint(dartEntrypoint!, dartEntrypointArgs);
-      engine.prefetchFramesCfg();
       this.activeEngines.add(engine);
 
       const engineToCleanUpOnDestroy = engine;

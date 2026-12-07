@@ -5,6 +5,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +26,7 @@
 #define private public
 #include "flutter/lib/ui/plugins/callback_cache.h"
 #include "flutter/shell/platform/ohos/napi/platform_view_ohos_napi.h"
+#include "flutter/shell/platform/ohos/ohos_app_framework_type_recorder.h"
 #include "flutter/shell/platform/ohos/ohos_vsync_voting_mgr.h"
 #include "flutter/shell/platform/ohos/ohos_xcomponent_adapter.h"
 #include "flutter/shell/platform/ohos/windowing/ohos_window.h"
@@ -2456,7 +2458,7 @@ int32_t FakeNotifyPageChangedError(const char* page_name,
 TEST_F(PlatformViewOHOSNapiTest, SurfaceCreatedCachesNativeWindow) {
   auto holder = MakeSoftwareHolder();
   ASSERT_TRUE(holder->IsValid());
-  static char window_storage;
+  alignas(alignof(std::max_align_t)) static char window_storage[64];
   OHNativeWindow* window = reinterpret_cast<OHNativeWindow*>(&window_storage);
   const int64_t holder_id = reinterpret_cast<int64_t>(holder.get());
   g_graphic_stub.engaged = 1;
@@ -2501,6 +2503,45 @@ TEST_F(PlatformViewOHOSNapiTest, NotifySurfaceChangedForViewStoresLogical) {
   EXPECT_DOUBLE_EQ(it->second.width, 200.0);
   EXPECT_DOUBLE_EQ(it->second.height, 150.0);
   holder->WaitRasterTasksFinished();
+}
+
+// End-to-end: SurfaceCreated/SurfaceChanged construct OHOSNativeWindow with
+// the embedder-provided window and the ctor reports the framework type; the
+// engaged stub captures the push. (Historically the ctor push crashed
+// un-engaged tests with fake handles; the un-engaged stub branch now
+// swallows SET_APP_FRAMEWORK_TYPE instead of forwarding to __real_.)
+TEST_F(PlatformViewOHOSNapiTest, SurfaceCreatedReportsFrameworkType) {
+  auto holder = MakeSoftwareHolder();
+  ASSERT_TRUE(holder->IsValid());
+  alignas(alignof(std::max_align_t)) static char window_storage[64];
+  OHNativeWindow* window = reinterpret_cast<OHNativeWindow*>(&window_storage);
+  const int64_t holder_id = reinterpret_cast<int64_t>(holder.get());
+  OhosAppFrameworkTypeRecorder::ResetInstance();
+  g_graphic_stub.engaged = 1;
+  g_graphic_stub.last_set_framework_type[0] = '\0';
+  PlatformViewOHOSNapi::SurfaceCreated(holder_id, window, 320, 240);
+  holder->WaitRasterTasksFinished();
+  EXPECT_STREQ(g_graphic_stub.last_set_framework_type, "E_LTPO");
+  g_graphic_stub.engaged = 0;
+  OhosAppFrameworkTypeRecorder::ResetInstance();
+  EXPECT_TRUE(holder->IsValid());
+}
+
+TEST_F(PlatformViewOHOSNapiTest, SurfaceChangedReportsFrameworkType) {
+  auto holder = MakeSoftwareHolder();
+  ASSERT_TRUE(holder->IsValid());
+  alignas(alignof(std::max_align_t)) static char window_storage[64];
+  OHNativeWindow* window = reinterpret_cast<OHNativeWindow*>(&window_storage);
+  const int64_t holder_id = reinterpret_cast<int64_t>(holder.get());
+  OhosAppFrameworkTypeRecorder::ResetInstance();
+  g_graphic_stub.engaged = 1;
+  g_graphic_stub.last_set_framework_type[0] = '\0';
+  PlatformViewOHOSNapi::SurfaceChanged(holder_id, window, 640, 480);
+  holder->WaitRasterTasksFinished();
+  EXPECT_STREQ(g_graphic_stub.last_set_framework_type, "E_LTPO");
+  g_graphic_stub.engaged = 0;
+  OhosAppFrameworkTypeRecorder::ResetInstance();
+  EXPECT_TRUE(holder->IsValid());
 }
 
 TEST_F(PlatformViewOHOSNapiTest, SurfaceChangedStoresImplicitViewLogical) {

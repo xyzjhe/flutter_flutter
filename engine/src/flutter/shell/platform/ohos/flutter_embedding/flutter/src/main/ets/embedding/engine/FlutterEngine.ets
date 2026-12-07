@@ -642,7 +642,15 @@ export default class FlutterEngine implements EngineLifecycleListener {
   }
 
   /**
-   * Prefetches frame configuration for improved performance.
+   * Prefetches frame configuration (framesconfig.json: LTPO switch +
+   * frame-rate voting translation table).
+   *
+   * This is now called AUTOMATICALLY at the end of
+   * DartExecutor.executeDartEntrypoint -- no caller needs to invoke it
+   * manually any more, including add-to-app hosts that construct
+   * FlutterEngine directly. Kept public for manual/legacy use; a manual
+   * call after executeDartEntrypoint is a harmless no-op (the native side
+   * parses the config once and guards repeat calls).
    */
   async prefetchFramesCfg(): Promise<void> {
     FlutterNapi.prefetchFramesCfg();

@@ -127,6 +127,20 @@ export default class DartExecutor implements BinaryMessenger {
         dartEntrypointArgs ?? []);
 
       this.isApplicationRunning = true;
+
+      // Load framesconfig.json (LTPO switch + frame-rate voting translation
+      // table) as part of running Dart so that EVERY engine creation path is
+      // covered: FlutterEngineGroup, add-to-app hosts that construct
+      // FlutterEngine directly, and any future entry. Ordering matters: the
+      // native run configuration prepared inside
+      // runBundleAndSnapshotFromLibrary is what gives the vsync voting
+      // manager its asset provider -- calling prefetch before that would hit
+      // the asset-null branch and permanently skip the config file. Repeat
+      // calls are idempotent (the native side guards on
+      // is_frames_config_file_init_). Spawned engines do not pass through
+      // here; they rely on the parent engine having parsed the config
+      // already (process-global singleton).
+      FlutterNapi.prefetchFramesCfg();
     } finally {
       TraceSection.endWithId("DartExecutor#executeDartEntrypoint", traceId);
     }
