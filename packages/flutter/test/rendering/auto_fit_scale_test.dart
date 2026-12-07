@@ -356,6 +356,21 @@ void main() {
       expect(drySize, equals(const Size(100.0, 200.0)));
     });
 
+    test('computeDryLayout returns available area when child fills maxHeight', () {
+      final child = RenderConstrainedBox(
+        additionalConstraints: const BoxConstraints.tightFor(width: 100.0, height: 400.0),
+      );
+      final autoFit = RenderAutoFitScale();
+      autoFit.child = child;
+
+      final Size drySize = autoFit.getDryLayout(
+        const BoxConstraints(maxWidth: 300.0, maxHeight: 400.0),
+      );
+      // A child that fills the available height yields the full available
+      // area, matching the fill/release-scale path of performLayout.
+      expect(drySize, equals(const Size(300.0, 400.0)));
+    });
+
     test('computeDryLayout returns constraints.smallest when child is null', () {
       final autoFit = RenderAutoFitScale();
       final Size drySize = autoFit.getDryLayout(
