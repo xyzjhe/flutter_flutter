@@ -149,7 +149,10 @@ export default class PlatformChannel {
       HapticFeedbackType.LIGHT_IMPACT,
       HapticFeedbackType.MEDIUM_IMPACT,
       HapticFeedbackType.HEAVY_IMPACT,
-      HapticFeedbackType.SELECTION_CLICK
+      HapticFeedbackType.SELECTION_CLICK,
+      HapticFeedbackType.SUCCESS_NOTIFICATION,
+      HapticFeedbackType.WARNING_NOTIFICATION,
+      HapticFeedbackType.ERROR_NOTIFICATION,
     ];
     if (feedbackTypes.includes(encodedName as HapticFeedbackType)) {
       return encodedName as HapticFeedbackType;
@@ -261,7 +264,10 @@ export enum HapticFeedbackType {
   LIGHT_IMPACT = "HapticFeedbackType.lightImpact",
   MEDIUM_IMPACT = "HapticFeedbackType.mediumImpact",
   HEAVY_IMPACT = "HapticFeedbackType.heavyImpact",
-  SELECTION_CLICK = "HapticFeedbackType.selectionClick"
+  SELECTION_CLICK = "HapticFeedbackType.selectionClick",
+  SUCCESS_NOTIFICATION = "HapticFeedbackType.successNotification",
+  WARNING_NOTIFICATION = "HapticFeedbackType.warningNotification",
+  ERROR_NOTIFICATION = "HapticFeedbackType.errorNotification"
 }
 
 /**
