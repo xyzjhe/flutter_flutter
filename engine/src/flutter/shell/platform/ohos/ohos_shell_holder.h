@@ -59,6 +59,8 @@ class OHOSShellHolder {
 
   void NotifyLowMemoryWarning();
 
+  bool UpdateDisplayMetrics();
+
   void Launch(std::unique_ptr<OHOSAssetProvider> hap_asset_provider,
               const std::string& entrypoint,
               const std::string& libraryUrl,

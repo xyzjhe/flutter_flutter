@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <string>
 #include <thread>
@@ -33,6 +34,8 @@
 #include "flutter/lib/ui/painting/image_generator_registry.h"
 #include "flutter/shell/platform/ohos/ohos_shell_holder.h"
 #undef private
+
+#include "flutter/shell/common/engine.h"
 
 namespace flutter {
 namespace testing {
@@ -625,6 +628,121 @@ TEST(OHOSShellHolder, ConfigureShellRegistersImageDecoder) {
   size_t factories_after = registry->image_generator_factories_.size();
   EXPECT_EQ(factories_after, 4u)
       << "Expected 4 factories after explicit ConfigureShell call";
+}
+
+// Display samples used by the tests below. The two panels differ in width and
+// density, so a published snapshot can be told apart from any other.
+constexpr int64_t kLandscapeWidth = 2880;
+constexpr int64_t kLandscapeHeight = 1920;
+constexpr double kLandscapeDensity = 2.0;
+constexpr int64_t kPortraitWidth = 1080;
+constexpr int64_t kPortraitHeight = 1920;
+constexpr double kPortraitDensity = 3.0;
+constexpr int32_t kRefreshRate = 60;
+
+class OHOSDisplayMetricsTest : public ::testing::Test {
+ protected:
+  void TearDown() override {
+    PlatformViewOHOSNapi::display_width = saved_width_;
+    PlatformViewOHOSNapi::display_height = saved_height_;
+    PlatformViewOHOSNapi::display_density_pixels = saved_density_;
+    PlatformViewOHOSNapi::display_refresh_rate = saved_refresh_rate_;
+  }
+
+  std::unique_ptr<OHOSShellHolder> CreateHolder() {
+    return std::make_unique<OHOSShellHolder>(
+        MakeTestSettings(), std::make_shared<PlatformViewOHOSNapi>(nullptr),
+        nullptr);
+  }
+
+  void SetMetrics(int64_t width, int64_t height, double density) {
+    PlatformViewOHOSNapi::display_width = width;
+    PlatformViewOHOSNapi::display_height = height;
+    PlatformViewOHOSNapi::display_density_pixels = density;
+    PlatformViewOHOSNapi::display_refresh_rate = kRefreshRate;
+  }
+
+  std::vector<DisplayData> ReadDisplays(OHOSShellHolder& holder) {
+    std::promise<std::vector<DisplayData>> result;
+    auto future = result.get_future();
+    auto* shell = holder.shell_.get();
+    fml::TaskRunner::RunNowOrPostTask(
+        shell->GetTaskRunners().GetUITaskRunner(), [&result, shell] {
+          result.set_value(shell->GetEngine()
+                               ->GetRuntimeController()
+                               ->GetPlatformData()
+                               .displays);
+        });
+    return future.get();
+  }
+
+ private:
+  const int64_t saved_width_ = PlatformViewOHOSNapi::display_width;
+  const int64_t saved_height_ = PlatformViewOHOSNapi::display_height;
+  const double saved_density_ = PlatformViewOHOSNapi::display_density_pixels;
+  const int32_t saved_refresh_rate_ =
+      PlatformViewOHOSNapi::display_refresh_rate;
+};
+
+TEST_F(OHOSDisplayMetricsTest, PublishesDefaultDisplayWithoutSizeFiltering) {
+  auto holder = CreateHolder();
+  ASSERT_TRUE(holder->IsValid());
+  SetMetrics(0, 0, 1);
+  ASSERT_TRUE(holder->UpdateDisplayMetrics());
+  const auto displays = ReadDisplays(*holder);
+  ASSERT_EQ(displays.size(), 1u);
+  EXPECT_EQ(displays[0].id, 0u);
+  EXPECT_DOUBLE_EQ(displays[0].width, 0);
+  EXPECT_DOUBLE_EQ(displays[0].height, 0);
+  EXPECT_DOUBLE_EQ(displays[0].pixel_ratio, 1);
+}
+
+TEST_F(OHOSDisplayMetricsTest, PublishesRestoredSampleAfterBypass) {
+  auto holder = CreateHolder();
+  ASSERT_TRUE(holder->IsValid());
+  SetMetrics(kLandscapeWidth, kLandscapeHeight, kLandscapeDensity);
+  ASSERT_TRUE(holder->UpdateDisplayMetrics());
+  ASSERT_TRUE(holder->UpdateDisplayMetrics());
+  SetMetrics(kPortraitWidth, kPortraitHeight, kPortraitDensity);
+  std::vector<std::unique_ptr<Display>> bypass;
+  bypass.push_back(std::make_unique<Display>(
+      0, kRefreshRate, kPortraitWidth, kPortraitHeight, kPortraitDensity));
+  holder->shell_->OnDisplayUpdates(std::move(bypass));
+  const auto intermediate = ReadDisplays(*holder);
+  ASSERT_EQ(intermediate.size(), 1u);
+  EXPECT_DOUBLE_EQ(intermediate[0].width, kPortraitWidth);
+  SetMetrics(kLandscapeWidth, kLandscapeHeight, kLandscapeDensity);
+  ASSERT_TRUE(holder->UpdateDisplayMetrics());
+  const auto restored = ReadDisplays(*holder);
+  ASSERT_EQ(restored.size(), 1u);
+  EXPECT_DOUBLE_EQ(restored[0].width, kLandscapeWidth);
+  EXPECT_DOUBLE_EQ(restored[0].height, kLandscapeHeight);
+  EXPECT_DOUBLE_EQ(restored[0].pixel_ratio, kLandscapeDensity);
+}
+
+TEST_F(OHOSDisplayMetricsTest, PublishesIdenticalSampleForEachShell) {
+  auto first = CreateHolder();
+  auto second = CreateHolder();
+  SetMetrics(kLandscapeWidth, kLandscapeHeight, kLandscapeDensity);
+  ASSERT_TRUE(first->UpdateDisplayMetrics());
+  ASSERT_TRUE(second->UpdateDisplayMetrics());
+  EXPECT_EQ(ReadDisplays(*first).size(), 1u);
+  EXPECT_EQ(ReadDisplays(*second).size(), 1u);
+}
+
+TEST_F(OHOSDisplayMetricsTest, RejectsOffPlatformThread) {
+  auto holder = CreateHolder();
+  bool submitted = true;
+  std::thread worker(
+      [&holder, &submitted] { submitted = holder->UpdateDisplayMetrics(); });
+  worker.join();
+  EXPECT_FALSE(submitted);
+}
+
+TEST_F(OHOSDisplayMetricsTest, RejectsInvalidShell) {
+  auto holder = CreateHolder();
+  holder->shell_.reset();
+  EXPECT_FALSE(holder->UpdateDisplayMetrics());
 }
 
 }  // namespace testing

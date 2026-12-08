@@ -13,6 +13,7 @@
  * limitations under the License.
  */
 import FlutterNapi from '../../../../../main/ets/embedding/engine/FlutterNapi';
+import display from '@ohos.display';
 import window from '@ohos.window';
 import { regularRequest, dialogRequest, tooltipRequest, popupRequest } from '../ohos/windowing/Fakes';
 import { WindowConstraints } from '../../../../../main/ets/embedding/ohos/windowing/WindowingUtils';
@@ -52,6 +53,84 @@ export default function FlutterNapiTest() {
   let bundlePath: string;
   let event: PanGestureEvent;
   let assetManager: resourceManager.ResourceManager;
+
+  describe('FlutterNapiDisplayMetrics', () => {
+    it('publishes one complete sample after all setters', 0, () => {
+      withDisplayMetricsSample((sample: display.Display) => {
+        const napi = new RecordingDisplayNapi();
+        expect(napi.syncDisplayMetrics(sample)).assertEqual(true);
+        expect(napi.calls.join(',')).assertEqual('refresh,size,density,publish');
+        expect(napi.publishedSamples[0]).assertEqual('2880x1920@2:60');
+      });
+    });
+
+    it('does not publish or write an incomplete sample', 0, () => {
+      withDisplayMetricsSample((sample: display.Display) => {
+        const napi = new RecordingDisplayNapi();
+        sample.width = 0;
+        expect(napi.syncDisplayMetrics(sample)).assertEqual(false);
+        expect(napi.calls.length).assertEqual(0);
+        sample.width = 2880;
+        sample.height = Number.NaN;
+        expect(napi.syncDisplayMetrics(sample)).assertEqual(false);
+        expect(napi.calls.length).assertEqual(0);
+        sample.height = 1920;
+        sample.densityPixels = Number.POSITIVE_INFINITY;
+        expect(napi.syncDisplayMetrics(sample)).assertEqual(false);
+        expect(napi.calls.length).assertEqual(0);
+        sample.densityPixels = 2;
+        sample.refreshRate = 0.5;
+        expect(napi.syncDisplayMetrics(sample)).assertEqual(false);
+        expect(napi.calls.length).assertEqual(0);
+      });
+    });
+
+    it('does not write without an attached holder', 0, () => {
+      withDisplayMetricsSample((sample: display.Display) => {
+        const napi = new RecordingDisplayNapi();
+        napi.nativeShellHolderId = null;
+        expect(napi.syncDisplayMetrics(sample)).assertEqual(false);
+        expect(napi.calls.length).assertEqual(0);
+      });
+    });
+
+    it('does not deduplicate identical samples or A to B to A', 0, () => {
+      withDisplayMetricsSample((sample: display.Display) => {
+        const napi = new RecordingDisplayNapi();
+        expect(napi.syncDisplayMetrics(sample)).assertEqual(true);
+        expect(napi.syncDisplayMetrics(sample)).assertEqual(true);
+        sample.width = 1920;
+        sample.height = 2880;
+        expect(napi.syncDisplayMetrics(sample)).assertEqual(true);
+        sample.width = 2880;
+        sample.height = 1920;
+        expect(napi.syncDisplayMetrics(sample)).assertEqual(true);
+        expect(napi.publishedSamples.join(',')).assertEqual(
+          '2880x1920@2:60,2880x1920@2:60,1920x2880@2:60,2880x1920@2:60');
+      });
+    });
+
+    it('publishes the same sample for each engine', 0, () => {
+      withDisplayMetricsSample((sample: display.Display) => {
+        const firstNapi = new RecordingDisplayNapi();
+        const secondNapi = new RecordingDisplayNapi();
+        secondNapi.nativeShellHolderId = 2;
+        expect(firstNapi.syncDisplayMetrics(sample)).assertEqual(true);
+        expect(secondNapi.syncDisplayMetrics(sample)).assertEqual(true);
+        expect(firstNapi.publishedSamples.length).assertEqual(1);
+        expect(secondNapi.publishedSamples.length).assertEqual(1);
+      });
+    });
+
+    it('reports rejected publication without throwing', 0, () => {
+      withDisplayMetricsSample((sample: display.Display) => {
+        const napi = new RecordingDisplayNapi();
+        napi.publishResult = false;
+        expect(napi.syncDisplayMetrics(sample)).assertEqual(false);
+        expect(napi.calls.join(',')).assertEqual('refresh,size,density,publish');
+      });
+    });
+  });
 
   describe('FlutterNapiTest', () => {
 
@@ -1031,6 +1110,63 @@ it('setExternalNativeImagePtr does not throw when detached', 0, () => {
     });
 
       })
+}
+
+class RecordingDisplayNapi extends FlutterNapi {
+  calls: string[] = [];
+  publishedSamples: string[] = [];
+  publishResult: boolean = true;
+  private width: number = 0;
+  private height: number = 0;
+  private density: number = 0;
+  private refreshRate: number = 0;
+
+  constructor() {
+    super();
+    this.nativeShellHolderId = 1;
+  }
+
+  updateRefreshRate(refreshRate: number): void {
+    this.calls.push('refresh');
+    this.refreshRate = refreshRate;
+  }
+
+  updateSize(width: number, height: number): void {
+    this.calls.push('size');
+    this.width = width;
+    this.height = height;
+  }
+
+  updateDensity(density: number): void {
+    this.calls.push('density');
+    this.density = density;
+  }
+
+  updateDisplayMetrics(): boolean {
+    this.calls.push('publish');
+    this.publishedSamples.push(this.width + 'x' + this.height + '@' + this.density + ':' + this.refreshRate);
+    return this.publishResult;
+  }
+}
+
+function withDisplayMetricsSample(callback: (sample: display.Display) => void): void {
+  const sample = display.getDefaultDisplaySync();
+  const width = sample.width;
+  const height = sample.height;
+  const density = sample.densityPixels;
+  const refreshRate = sample.refreshRate;
+  try {
+    sample.width = 2880;
+    sample.height = 1920;
+    sample.densityPixels = 2;
+    sample.refreshRate = 60;
+    callback(sample);
+  } finally {
+    sample.width = width;
+    sample.height = height;
+    sample.densityPixels = density;
+    sample.refreshRate = refreshRate;
+  }
 }
 
 class InitResult {

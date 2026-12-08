@@ -198,6 +198,7 @@ export default class FlutterEngine implements EngineLifecycleListener {
     if (!this.flutterNapi.isAttached()) {
       this.attachToNapi();
     }
+    this.flutterNapi.syncDisplayMetrics();
     this.flutterNapi.setLocalizationPlugin(this.localizationPlugin);
 
     this.pluginRegistry =

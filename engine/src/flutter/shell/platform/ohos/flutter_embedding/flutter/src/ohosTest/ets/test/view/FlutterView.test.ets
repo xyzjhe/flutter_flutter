@@ -328,6 +328,12 @@ class LifecycleNapi {
   updateDensity(_density: number): void {
   }
 
+  // Mirrors FlutterNapi.syncDisplayMetrics for the zero (detached) holder id
+  // above, so attach takes its updateDensity fallback.
+  syncDisplayMetrics(_displayInfo?: display.Display): boolean {
+    return false;
+  }
+
   enableFrameCache(enabled: boolean): void {
     this.pendingFrameCache = enabled;
   }

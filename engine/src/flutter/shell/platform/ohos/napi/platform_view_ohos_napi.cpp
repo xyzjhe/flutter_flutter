@@ -2199,6 +2199,30 @@ napi_value PlatformViewOHOSNapi::nativeUpdateRefreshRate(
   return nullptr;
 }
 
+napi_value PlatformViewOHOSNapi::nativeUpdateDisplayMetrics(
+    napi_env env,
+    napi_callback_info info) {
+  napi_value result = nullptr;
+  if (napi_get_boolean(env, false, &result) != napi_ok) {
+    return nullptr;
+  }
+  size_t argc = 1;
+  napi_value args[1] = {nullptr};
+  int64_t shell_holder = 0;
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok ||
+      argc != 1 ||
+      napi_get_value_int64(env, args[0], &shell_holder) != napi_ok ||
+      shell_holder <= 0) {
+    LOGE("nativeUpdateDisplayMetrics invalid shell holder argument");
+    return result;
+  }
+  const bool submitted = OHOS_SHELL_HOLDER->UpdateDisplayMetrics();
+  if (napi_get_boolean(env, submitted, &result) != napi_ok) {
+    return nullptr;
+  }
+  return result;
+}
+
 /**
  *   设置屏幕尺寸
  */
