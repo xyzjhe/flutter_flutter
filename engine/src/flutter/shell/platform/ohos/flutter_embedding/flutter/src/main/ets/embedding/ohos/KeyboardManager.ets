@@ -56,7 +56,14 @@ export default class KeyboardManager {
    * @returns Whether the event was handled
    */
   onKeyEvent(event: KeyEvent) : boolean {
-    this.keyEmbedderResponder.handleKeyEvent(event);
+    const sentAny: boolean = this.keyEmbedderResponder.handleKeyEvent(event);
+    if (!sentAny) {
+      // If no KeyData was sent for this event (abrupt up / keyCode==0), synthesize an
+      // empty KeyData so that every raw message is preceded by a KeyData, locking the
+      // framework transit mode to keyDataThenRawKeyData.
+      // Aligned with the fallback logic in Android's KeyEmbedderResponder#handleEvent.
+      this.keyEmbedderResponder.synthesizeEvent(true, 0, 0, 0);
+    }
 
     this.keyEventChannel?.sendFlutterKeyEvent(new FlutterKeyEvent(event), event.type == KeyType.Up, {
       onFrameworkResponse: (isEventHandled: boolean): void => {
@@ -83,5 +90,5 @@ export interface Responder {
    * Handles a key event.
    * @param keyEvent - The key event to handle
    */
-  handleKeyEvent(keyEvent: KeyEvent): void;
+  handleKeyEvent(keyEvent: KeyEvent): boolean;
 }
