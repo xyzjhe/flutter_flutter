@@ -29,20 +29,33 @@ import BuildProfile from '../../../../../BuildProfile';
 import { Action } from '../engine/systemchannels/AccessibilityChannel';
 
 const TAG = "FlutterNapi";
+// Native stores the refresh rate as an int32 and asserts that it is positive.
+const MIN_NATIVE_REFRESH_RATE = 1;
 const MAX_NATIVE_REFRESH_RATE = 0x7fffffff;
+
+/**
+ * Whether a refresh rate can be forwarded to the native engine: a finite value
+ * no smaller than MIN_NATIVE_REFRESH_RATE and no larger than the native int
+ * range.
+ */
+export function isAcceptableNativeRefreshRate(refreshRate: number): boolean {
+  return Number.isFinite(refreshRate) &&
+    refreshRate >= MIN_NATIVE_REFRESH_RATE &&
+    refreshRate <= MAX_NATIVE_REFRESH_RATE;
+}
 
 /**
  * Whether a display sample can be forwarded to the native engine.
  * Width and height must be positive safe integers, density a positive finite
- * value, and refresh rate a finite value inside the native int range.
+ * value, and refresh rate acceptable to native (see
+ * isAcceptableNativeRefreshRate).
  */
 function isAcceptableNativeDisplayMetrics(width: number, height: number,
   densityPixels: number, refreshRate: number): boolean {
   return Number.isSafeInteger(width) && width > 0 &&
     Number.isSafeInteger(height) && height > 0 &&
     Number.isFinite(densityPixels) && densityPixels > 0 &&
-    Number.isFinite(refreshRate) && refreshRate >= 1 &&
-    refreshRate <= MAX_NATIVE_REFRESH_RATE;
+    isAcceptableNativeRefreshRate(refreshRate);
 }
 
 enum ContextType {
@@ -149,10 +162,15 @@ export default class FlutterNapi {
   private textureTouchArbiter: (() => boolean) | null = null;
 
   /**
-   * Updates the refresh rate for the Flutter engine.
+   * Updates the refresh rate for the Flutter engine. A rate the native engine
+   * cannot store is ignored, which keeps the last rate native accepted.
    * @param refreshRateFPS - The refresh rate in frames per second
    */
   updateRefreshRate(refreshRateFPS: number) {
+    if (!isAcceptableNativeRefreshRate(refreshRateFPS)) {
+      Log.w(TAG, 'Ignoring invalid refresh rate: ' + refreshRateFPS);
+      return;
+    }
     flutter.nativeUpdateRefreshRate(refreshRateFPS);
   }
 

@@ -12,7 +12,7 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-import FlutterNapi from '../../../../../main/ets/embedding/engine/FlutterNapi';
+import FlutterNapi, { isAcceptableNativeRefreshRate } from '../../../../../main/ets/embedding/engine/FlutterNapi';
 import display from '@ohos.display';
 import window from '@ohos.window';
 import { regularRequest, dialogRequest, tooltipRequest, popupRequest } from '../ohos/windowing/Fakes';
@@ -129,6 +129,24 @@ export default function FlutterNapiTest() {
         expect(napi.syncDisplayMetrics(sample)).assertEqual(false);
         expect(napi.calls.join(',')).assertEqual('refresh,size,density,publish');
       });
+    });
+  });
+
+  describe('FlutterNapiRefreshRate', () => {
+    it('accepts finite rates inside the native int range', 0, () => {
+      expect(isAcceptableNativeRefreshRate(1)).assertEqual(true);
+      expect(isAcceptableNativeRefreshRate(59.94)).assertEqual(true);
+      expect(isAcceptableNativeRefreshRate(120)).assertEqual(true);
+      expect(isAcceptableNativeRefreshRate(0x7fffffff)).assertEqual(true);
+    });
+
+    it('rejects rates the native engine cannot store', 0, () => {
+      expect(isAcceptableNativeRefreshRate(0)).assertEqual(false);
+      expect(isAcceptableNativeRefreshRate(0.5)).assertEqual(false);
+      expect(isAcceptableNativeRefreshRate(-60)).assertEqual(false);
+      expect(isAcceptableNativeRefreshRate(Number.NaN)).assertEqual(false);
+      expect(isAcceptableNativeRefreshRate(Number.POSITIVE_INFINITY)).assertEqual(false);
+      expect(isAcceptableNativeRefreshRate(0x80000000)).assertEqual(false);
     });
   });
 
@@ -1029,6 +1047,18 @@ it('setExternalNativeImagePtr does not throw when detached', 0, () => {
     it('attached updateRefreshRate does not throw', 0, () => {
       let threw = false;
       try { attachedNapi.updateRefreshRate(60); } catch (e) { threw = true; }
+      expect(threw).assertEqual(false);
+    });
+
+    // libflutter.so has no getter for the refresh rate, so whether a rate was
+    // forwarded cannot be asserted here; that decision is covered by the
+    // FlutterNapiRefreshRate cases.
+    it('attached updateRefreshRate does not throw with an invalid rate', 0, () => {
+      let threw = false;
+      try {
+        attachedNapi.updateRefreshRate(0);
+        attachedNapi.updateRefreshRate(Number.NaN);
+      } catch (e) { threw = true; }
       expect(threw).assertEqual(false);
     });
 
