@@ -195,6 +195,38 @@ class PlatformViewOHOS final : public PlatformView {
 
   void NotifyTextureResizing(int64_t texture_id, int32_t width, int32_t height);
 
+  // Entry point for a bounds report (logical-pixel render size) from a
+  // texture (raster thread): posts to the platform thread, re-resolves this
+  // PlatformView through the registry (no raw `this` capture), and runs the
+  // engine-side fullscreen evaluation directly — the XComponent layer is
+  // not involved in the decision at all.
+  void OnTextureBoundsReported(int64_t texture_id,
+                               float bounds_width,
+                               float bounds_height);
+
+  // Engine-side fullscreen evaluation against the current display surface
+  // (display_width_/display_height_ + cached_native_window_). Called on
+  // bounds reports, texture unregistration and surface events; all on the
+  // platform thread. Single-view semantics: the engine renders to exactly
+  // one surface at a time, so the engine's display size IS the size of the
+  // surface the video is drawn into.
+  void ReevaluateVideoFullscreenStates();
+  void ReleaseVideoFullscreenState();
+  void RemoveVideoFullscreenVote(int64_t texture_id);
+  // Platform-thread entry from OnTextureBoundsReported's PostTask (via the
+  // registry-resolved owner; no raw `this` capture in the lambda).
+  void VideoFullscreenVote(int64_t texture_id,
+                           float bounds_width,
+                           float bounds_height);
+
+  // Visits every external texture of this engine, converting each one's
+  // last-reported logical bounds to physical pixels (bounds * dpr, read
+  // live on the platform thread) and passing {id, phys_w, phys_h} to the
+  // visitor. Used by ReevaluateVideoFullscreenStates to rebuild votes from
+  // the textures' own state.
+  void ForEachExternalTexture(
+      std::function<void(int64_t, int32_t, int32_t)> visitor);
+
   bool SetExternalNativeImage(int64_t texture_id, OH_NativeImage* native_image);
 
   void UnRegisterExternalTexture(int64_t texture_id);
@@ -325,6 +357,23 @@ class PlatformViewOHOS final : public PlatformView {
 
   std::shared_ptr<OhosSurfaceFactoryImpl> surface_factory_;
   std::map<int64_t, std::shared_ptr<OHOSExternalTexture>> all_external_texture_;
+
+  // ---- Engine-side video fullscreen state (single-view) ----
+  // Aggregated fullscreen vote per video texture (texture_id -> isFullscreen).
+  // Only touched on the platform thread. The engine renders to exactly one
+  // surface at a time, so the decision lives here (not per-XComponent) and
+  // survives XComponent object replacement during route transitions.
+  std::unordered_map<int64_t, bool> video_fullscreen_states_;
+  // Last state actually pushed to the system (dedup gate for the recorder
+  // call). Reset to false when the surface goes away.
+  bool is_video_fullscreen_ = false;
+
+  // Fullscreen bounds match (physical px) with a small tolerance for dpr
+  // rounding; evaluated against the engine's current display size.
+  bool IsFullscreenBounds(int32_t render_width, int32_t render_height) const;
+  // Aggregates votes and pushes the result to the system (deduped).
+  void RecomputeVideoFullscreenState();
+  void ApplyVideoFullscreenState(bool isFullscreen);
 
   // HCPP (Hybrid Composition) state. The embedder is only created when
   // hybrid_composition_enabled_ is true; otherwise the external texture / TLHC

@@ -9,6 +9,7 @@
 #include <arkui/native_interface_accessibility.h>
 #include <native_image/native_image.h>
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <optional>
 #include <string>
@@ -26,6 +27,7 @@
 #include "fml/trace_event.h"
 #include "lib/ui/semantics/semantics_node.h"
 #include "napi_common.h"
+#include "ohos_app_framework_type_recorder.h"
 #include "ohos_context_gl_impeller.h"
 #include "ohos_external_texture_gl.h"
 #include "ohos_external_texture_vulkan.h"
@@ -162,8 +164,9 @@ PlatformViewOHOS::PlatformViewOHOS(
 
 PlatformViewOHOS::~PlatformViewOHOS() {
   FML_LOG(INFO) << "PlatformViewOHOS::~PlatformViewOHOS";
-  // The UnregisterTexture cannot be called here because it depends on
-  // rasterizer_, and rasterizer_ may be null at this time.
+  // The fullscreen system state is released in NotifyDestroyed()'s
+  // ReleaseVideoFullscreenState() (which runs before this destructor);
+  // the votes map dies with this object, so nothing else is needed here.
 }
 
 void PlatformViewOHOS::NotifyCreate(
@@ -232,6 +235,11 @@ void PlatformViewOHOS::NotifyCreate(
   } else {
     FML_LOG(ERROR) << "GpuReclaim: NotifyCreate skipped, surface is null";
   }
+
+  // Surface is live and sized (UpdateDisplaySize ran earlier in the same
+  // napi call): re-evaluate all texture bounds against the new display size
+  // and push the fullscreen state to the system.
+  ReevaluateVideoFullscreenStates();
 }
 
 bool PlatformViewOHOS::NotifyCreateForView(
@@ -420,6 +428,10 @@ void PlatformViewOHOS::NotifySurfaceWindowChanged(
     fml::RefPtr<OHOSNativeWindow> native_window) {
   FML_LOG(INFO) << "PlatformViewOHOS NotifySurfaceWindowChanged enter";
   TRACE_EVENT0("flutter", "NotifySurfaceWindowChanged");
+  // Surface size changed (UpdateDisplaySize ran earlier in the same napi
+  // call): re-evaluate all texture bounds against the new display size and
+  // push the fullscreen state to the system.
+  ReevaluateVideoFullscreenStates();
   if (ohos_surface_) {
     fml::AutoResetWaitableEvent latch;
     fml::TaskRunner::RunNowOrPostTask(
@@ -578,6 +590,10 @@ void PlatformViewOHOS::UpdateDisplaySize(int width, int height) {
 // |PlatformView|
 void PlatformViewOHOS::NotifyDestroyed() {
   FML_LOG(INFO) << "PlatformViewOHOS NotifyDestroyed enter";
+  // Release the applied fullscreen state (push PF) while the cached native
+  // window is still alive — the system call needs a live window. This must
+  // run BEFORE cached_native_window_ = nullptr below.
+  ReleaseVideoFullscreenState();
 
   FML_LOG(WARNING) << "GpuReclaim: NotifyDestroyed begin, lifecycle="
                    << LifecycleStateToString(lifecycle_state_);
@@ -624,6 +640,7 @@ void PlatformViewOHOS::NotifyDestroyed() {
   }
   cached_native_window_ = nullptr;
   SetSemanticsEnabled(false);
+
   FML_LOG(WARNING) << "GpuReclaim: NotifyDestroyed completed";
 }
 
@@ -1043,6 +1060,25 @@ std::shared_ptr<OHOSExternalTexture> PlatformViewOHOS::CreateExternalTexture(
   }
   if (extrenal_texture && extrenal_texture->GetProducerSurfaceId() != 0 &&
       extrenal_texture->GetProducerWindowId() != 0) {
+    // Bounds-report callback (runs on the raster thread): resolve the
+    // platform view through the registry instead of capturing a raw `this`.
+    extrenal_texture->SetTextureBoundsCallback([](int64_t texture_id,
+                                                  float bounds_width,
+                                                  float bounds_height) -> bool {
+      std::unique_lock<std::recursive_mutex> lock(g_map_mutex,
+                                                  std::try_to_lock);
+      if (!lock.owns_lock()) {
+        return false;
+      }
+      auto it = g_texture_platformview_map.find((uint64_t)texture_id);
+      if (it == g_texture_platformview_map.end() || it->second == nullptr) {
+        return true;
+      }
+      it->second->OnTextureBoundsReported(texture_id, bounds_width,
+                                          bounds_height);
+      return true;
+    });
+
     std::lock_guard<std::recursive_mutex> lock(g_map_mutex);
     g_texture_platformview_map[context_frame_data] = this;
     all_external_texture_[texture_id] = extrenal_texture;
@@ -1135,6 +1171,149 @@ void PlatformViewOHOS::UnRegisterExternalTexture(int64_t texture_id) {
 
   std::lock_guard<std::recursive_mutex> lock(g_map_mutex);
   g_texture_platformview_map.erase((uint64_t)texture_id);
+  // Engine-side vote cleanup (platform thread; UnRegisterExternalTexture is
+  // only invoked from the napi/platform thread chain).
+  RemoveVideoFullscreenVote(texture_id);
+}
+
+void PlatformViewOHOS::ForEachExternalTexture(
+    std::function<void(int64_t, int32_t, int32_t)> visitor) {
+  // dpr is read on the platform thread (same thread that writes it in
+  // SetViewportMetrics) — always current, no sync needed. Each texture's
+  // last_reported bounds (atomic, written on the raster thread) are read
+  // relaxed: the value is the most recent frame's logical bounds, exactly
+  // what the texture would report if asked.
+  float dpr = viewport_metrics_.device_pixel_ratio;
+  if (!(dpr > 0.0f)) {
+    dpr = 1.0f;
+  }
+  for (auto& pair : all_external_texture_) {
+    const float w = pair.second->GetLastReportedWidth();
+    const float h = pair.second->GetLastReportedHeight();
+    if (w < 0.0f || h < 0.0f) {
+      continue;  // texture has never reported bounds yet
+    }
+    visitor(pair.second->Id(), std::lround(w * dpr), std::lround(h * dpr));
+  }
+}
+
+void PlatformViewOHOS::OnTextureBoundsReported(int64_t texture_id,
+                                               float bounds_width,
+                                               float bounds_height) {
+  task_runners_.GetPlatformTaskRunner()->PostTask(
+      [texture_id, bounds_width, bounds_height]() {
+        // Guard against a texture unregistered between the raster-side
+        // callback and this task: a late update would re-insert a stale
+        // vote into the aggregation map (e.g. a disposed texture keeping
+        // FF alive).
+        PlatformViewOHOS* owner = nullptr;
+        {
+          // The lock only guards the registry lookup; everything after the
+          // lookup runs on the platform thread and is NOT covered by
+          // g_map_mutex.
+          std::lock_guard<std::recursive_mutex> lock(g_map_mutex);
+          auto it = g_texture_platformview_map.find((uint64_t)texture_id);
+          if (it == g_texture_platformview_map.end() || it->second == nullptr) {
+            return;
+          }
+          owner = it->second;
+        }
+        // Engine-side evaluation (single-view): convert with the CURRENT
+        // dpr (same thread as SetViewportMetrics — always fresh, so dpr
+        // changes take effect on the very next report) and vote directly
+        // against the engine's display size. No XComponent involvement.
+        owner->VideoFullscreenVote(texture_id, bounds_width, bounds_height);
+      });
+}
+
+void PlatformViewOHOS::VideoFullscreenVote(int64_t texture_id,
+                                           float bounds_width,
+                                           float bounds_height) {
+  // Platform thread. dpr and display_width_/display_height_ are both
+  // written on this thread (SetViewportMetrics / UpdateDisplaySize), so
+  // the reads are race-free and always current.
+  float dpr = viewport_metrics_.device_pixel_ratio;
+  if (!(dpr > 0.0f)) {
+    dpr = 1.0f;  // guard against uninitialized metrics
+  }
+  const int32_t render_width = std::lround(bounds_width * dpr);
+  const int32_t render_height = std::lround(bounds_height * dpr);
+  video_fullscreen_states_[texture_id] =
+      IsFullscreenBounds(render_width, render_height);
+  RecomputeVideoFullscreenState();
+}
+
+void PlatformViewOHOS::ReevaluateVideoFullscreenStates() {
+  // Surface create/change: rebuild all votes from the textures' cached
+  // bounds against the (new) display size. Full rebuild: drop stale votes
+  // from textures unregistered while no surface was present.
+  video_fullscreen_states_.clear();
+  ForEachExternalTexture(
+      [this](int64_t texture_id, int32_t render_width, int32_t render_height) {
+        video_fullscreen_states_[texture_id] =
+            IsFullscreenBounds(render_width, render_height);
+      });
+  RecomputeVideoFullscreenState();
+}
+
+void PlatformViewOHOS::RemoveVideoFullscreenVote(int64_t texture_id) {
+  video_fullscreen_states_.erase(texture_id);
+  RecomputeVideoFullscreenState();
+}
+
+void PlatformViewOHOS::ReleaseVideoFullscreenState() {
+  // Surface destroyed: clear votes and push PF while the cached window is
+  // still alive (called from napi SurfaceDestroyed BEFORE NotifyDestroyed
+  // nulls cached_native_window_).
+  video_fullscreen_states_.clear();
+  ApplyVideoFullscreenState(false);
+  is_video_fullscreen_ = false;
+}
+
+bool PlatformViewOHOS::IsFullscreenBounds(int32_t render_width,
+                                          int32_t render_height) const {
+  // Tolerance (in physical px) for the fullscreen bounds match. The logical
+  // -> physical conversion (bounds * dpr, then lround) can be off by ~1px
+  // due to rounding/sub-pixel layout, so allow a small tolerance to avoid
+  // misjudging a truly full-screen video as partial.
+  constexpr int32_t kFullscreenTolerancePx = 2;
+  return (std::abs(static_cast<int32_t>(display_width_) - render_width) <=
+          kFullscreenTolerancePx) &&
+         (std::abs(static_cast<int32_t>(display_height_) - render_height) <=
+          kFullscreenTolerancePx);
+}
+
+void PlatformViewOHOS::RecomputeVideoFullscreenState() {
+  bool any_fullscreen = false;
+  for (const auto& entry : video_fullscreen_states_) {
+    if (entry.second) {
+      any_fullscreen = true;
+      break;
+    }
+  }
+  ApplyVideoFullscreenState(any_fullscreen);
+}
+
+void PlatformViewOHOS::ApplyVideoFullscreenState(bool isFullscreen) {
+  if (!cached_native_window_) {
+    return;  // no live surface: nothing to report to the system
+  }
+  if (is_video_fullscreen_ == isFullscreen) {
+    return;  // dedup: system already in this state
+  }
+  auto recorder = OhosAppFrameworkTypeRecorder::GetInstance();
+  if (recorder == nullptr) {
+    return;
+  }
+  TRACE_EVENT1("flutter", "ApplyVideoFullscreenState", "isFullscreen",
+               isFullscreen ? "true" : "false");
+  recorder->ApplySurfaceFillToSystem(
+      cached_native_window_->Gethandle(),
+      isFullscreen
+          ? OhosAppFrameworkTypeRecorder::SurfaceFillState::kFullFilled
+          : OhosAppFrameworkTypeRecorder::SurfaceFillState::kPartialFilled);
+  is_video_fullscreen_ = isFullscreen;
+  FML_LOG(INFO) << "ApplyVideoFullscreenState: isFullscreen=" << isFullscreen;
 }
 
 void PlatformViewOHOS::RegisterExternalTextureByPixelMap(

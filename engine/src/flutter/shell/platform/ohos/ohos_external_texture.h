@@ -13,6 +13,9 @@
 #include <native_image/native_image.h>
 #include <native_window/external_window.h>
 #include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <functional>
 #include <string>
 
 #include "flutter/common/graphics/texture.h"
@@ -25,6 +28,15 @@ namespace flutter {
 
 class OHOSExternalTexture : public flutter::Texture {
  public:
+  // Bounds-report notification: the texture reports its LOGICAL-pixel
+  // rendering size (Paint bounds) whenever it changes. The receiver
+  // converts it to physical pixels (bounds * dpr) on the platform thread
+  // and the XComponent compares against its own surface size.
+  // Return value: true = delivered (or terminally dropped), false =
+  // transiently dropped (registry contention) — the caller keeps the old
+  // bounds so the report is retried on the next frame.
+  using TextureBoundsCallback = std::function<bool(int64_t, float, float)>;
+
   explicit OHOSExternalTexture(int64_t id,
                                OH_OnFrameAvailableListener listener);
 
@@ -55,6 +67,19 @@ class OHOSExternalTexture : public flutter::Texture {
   bool SetProducerWindowSize(int width, int height);
 
   void NotifyResizing(int width, int height);
+
+  void SetTextureBoundsCallback(TextureBoundsCallback callback);
+
+  // Read-only access to the last reported logical bounds, for
+  // XComponent-side re-evaluation: a freshly attached XComponent queries
+  // these (via PlatformView::ForEachExternalTexture) instead of waiting
+  // for the texture to re-report. Atomic for cross-thread read.
+  float GetLastReportedWidth() const {
+    return last_reported_width_.load(std::memory_order_relaxed);
+  }
+  float GetLastReportedHeight() const {
+    return last_reported_height_.load(std::memory_order_relaxed);
+  }
 
   // Replace the original native_image_source_ with the external native_image.
   // This must be called on the raster thread to avoid concurrent operations
@@ -110,6 +135,18 @@ class OHOSExternalTexture : public flutter::Texture {
                                         const SkRect& bounds);
 
   void SetOldDlImage(sk_sp<flutter::DlImage> old_image);
+
+  // Texture bounds reporting, called from Paint() on the raster thread:
+  // reports the logical-pixel render size to the callback only when it
+  // changes (the platform thread converts it to physical pixels at
+  // delivery). Guard-clause style to keep Paint() complexity and nesting
+  // low.
+  void ReportTextureBounds(const SkRect& sk_bounds);
+
+  // Lazily queries and latches the surface source type of
+  // producer_nativewindow_ (first non-zero value wins; 0 means no producer
+  // is attached yet, so the cache stays unknown and the next frame retries).
+  void RefreshSurfaceSourceType();
 
   bool CopyDataToPixelMapBuffer(const unsigned char* src,
                                 int width,
@@ -182,6 +219,23 @@ class OHOSExternalTexture : public flutter::Texture {
   int size_change_buffer_fence_fd_ = -1;
 
   OH_OnFrameAvailableListener frame_listener_;
+
+  TextureBoundsCallback texture_bounds_callback_;
+
+  // Last successfully reported logical-pixel bounds. Used to detect changes
+  // and avoid re-reporting the same bounds every frame. Written on the
+  // raster thread (Paint), read on both the raster thread (change
+  // detection) and the platform thread (ForEachExternalTexture via
+  // GetLastReportedWidth/Height) — atomics are required for cross-thread
+  // visibility.
+  std::atomic<float> last_reported_width_{-1.0f};
+  std::atomic<float> last_reported_height_{-1.0f};
+  // Cached surface source type of producer_nativewindow_ (-1 = not queried
+  // yet). The first non-zero query result is latched: the value only becomes
+  // available once a producer attaches and stays constant for the surface
+  // lifetime. Invalidated in DestroyNativeImageSource so a replaced producer
+  // window is re-queried.
+  std::atomic<int32_t> source_type_{-1};
 
   FML_DISALLOW_COPY_AND_ASSIGN(OHOSExternalTexture);
 };

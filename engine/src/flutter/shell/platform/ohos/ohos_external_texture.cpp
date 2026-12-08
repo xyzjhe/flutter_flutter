@@ -171,6 +171,9 @@ void OHOSExternalTexture::Paint(PaintContext& context,
     }
   }
 
+  // Texture bounds reporting; see ReportTextureBounds.
+  ReportTextureBounds(sk_bounds);
+
   if (draw_dl_image) {
     DlAutoCanvasRestore auto_restore(context.canvas, true);
     SkM44 new_transform;
@@ -197,6 +200,68 @@ void OHOSExternalTexture::Paint(PaintContext& context,
       context.canvas->DrawRect(bounds, paint);
     }
     FML_LOG(INFO) << "No DlImage available for ImageExternalTexture to paint.";
+  }
+}
+
+void OHOSExternalTexture::ReportTextureBounds(const SkRect& sk_bounds) {
+  if (size_is_changing_ || !texture_bounds_callback_) {
+    // Skip while the producer size is transitioning, or before the
+    // bounds-report callback is wired.
+    return;
+  }
+  // The surface source type is cached in source_type_ (see
+  // RefreshSurfaceSourceType) so the per-frame hot path only reads an atomic
+  // instead of querying the native window.
+  int32_t source_type = source_type_.load(std::memory_order_relaxed);
+  if (source_type < 0) {
+    RefreshSurfaceSourceType();
+    source_type = source_type_.load(std::memory_order_relaxed);
+  }
+  // Video and camera surfaces participate in fullscreen reporting; other
+  // source types are ignored.
+  if (source_type != OH_SURFACE_SOURCE_VIDEO &&
+      source_type != OH_SURFACE_SOURCE_CAMERA) {
+    return;
+  }
+  // Compute logical bounds as reported; the receiver converts them to
+  // physical pixels (bounds * dpr) on the platform thread using the live
+  // viewport metrics at delivery time, so no dpr sync is needed here.
+  const float bounds_width = sk_bounds.width();
+  const float bounds_height = sk_bounds.height();
+  const int32_t reported_width =
+      std::lround(last_reported_width_.load(std::memory_order_relaxed));
+  const int32_t reported_height =
+      std::lround(last_reported_height_.load(std::memory_order_relaxed));
+  // Report only when bounds change at integer-pixel granularity: sub-pixel
+  // jitter from the layout/transform chain would defeat a bitwise float
+  // compare and re-report every frame, and a sub-pixel delta cannot flip
+  // the downstream fullscreen verdict (which also compares integers).
+  if (std::lround(bounds_width) == reported_width &&
+      std::lround(bounds_height) == reported_height) {
+    return;
+  }
+  if (texture_bounds_callback_(Id(), bounds_width, bounds_height)) {
+    last_reported_width_.store(bounds_width, std::memory_order_relaxed);
+    last_reported_height_.store(bounds_height, std::memory_order_relaxed);
+  }
+  // Transient delivery failure (registry contention): the bounds are NOT
+  // recorded, so the report is retried on the next frame instead of
+  // being silently lost.
+}
+
+void OHOSExternalTexture::RefreshSurfaceSourceType() {
+  // The surface source type only becomes visible once a producer attaches
+  // and stays constant for the lifetime of the surface, so the first
+  // non-zero query result is latched. While the query still returns 0 (no
+  // producer attached yet) the cache stays unknown (-1) and the next frame
+  // re-queries. The cache is invalidated in DestroyNativeImageSource so a
+  // replaced producer window is re-queried.
+  int32_t source_type = -1;
+  if (producer_nativewindow_ != nullptr &&
+      OH_NativeWindow_NativeWindowHandleOpt(
+          producer_nativewindow_, GET_SOURCE_TYPE, &source_type) == 0 &&
+      source_type != 0) {
+    source_type_.store(source_type, std::memory_order_relaxed);
   }
 }
 
@@ -481,6 +546,11 @@ void OHOSExternalTexture::RecordCatchupAcquireFailure(
                  << ", paint_seq=" << now_paint_frame_seq_num_;
   TRACE_EVENT2_INT("flutter", "ExternalTextureAcquireFailed", "ret", ret, "seq",
                    static_cast<int64_t>(now_new_frame_seq_num_));
+}
+
+void OHOSExternalTexture::SetTextureBoundsCallback(
+    TextureBoundsCallback callback) {
+  texture_bounds_callback_ = std::move(callback);
 }
 
 OHNativeWindowBuffer* OHOSExternalTexture::GetConsumerNativeBuffer(
@@ -868,6 +938,9 @@ void OHOSExternalTexture::DestroyNativeImageSource() {
       native_image_source_ = nullptr;
     }
     producer_nativewindow_ = nullptr;
+    // The producer window is gone: invalidate the cached surface source
+    // type so a re-acquired window is re-queried.
+    source_type_.store(-1, std::memory_order_relaxed);
   }
   now_paint_frame_seq_num_ = 0;
   now_new_frame_seq_num_ = 0;
