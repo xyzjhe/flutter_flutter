@@ -52,13 +52,6 @@ class TestPreloadListener implements FirstPreloadFrameListener {
 }
 
 export default function flutterTextFieldUiTest() {
-  // Some prebuilt engines do not expose the inspector NAPI yet. Starting the
-  // render ability would crash the whole test process before results/coverage
-  // can be collected, so mark this UI suite as unsupported on those artifacts.
-  if (typeof flutter.nativeRegisterInspectorTreeGetter !== 'function') {
-    console.warn('FlutterTextFieldUiTest skipped: inspector NAPI is unavailable');
-    return;
-  }
 
   describe('FlutterTextFieldUiTest', () => {
 

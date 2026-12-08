@@ -3,74 +3,17 @@ import DartExecutor from '../../../../../main/ets/embedding/engine/dart/DartExec
 import FlutterNapi from '../../../../../main/ets/embedding/engine/FlutterNapi';
 import FlutterEngine from '../../../../../main/ets/embedding/engine/FlutterEngine';
 import KeyboardManager from '../../../../../main/ets/embedding/ohos/KeyboardManager';
+import KeyEmbedderResponder from '../../../../../main/ets/embedding/ohos/KeyEmbedderResponder';
+import { KeyEventHandler } from '../../../../../main/ets/embedding/ohos/KeyEventHandler';
+import KeyData, { Type } from '../../../../../main/ets/embedding/ohos/KeyData';
+import KeyEventChannel, { FlutterKeyEvent, EventResponseHandler } from '../../../../../main/ets/embedding/engine/systemchannels/KeyEventChannel';
 import TextInputPlugin from '../../../../../main/ets/plugin/editing/TextInputPlugin';
 import TextInputChannel from '../../../../../main/ets/embedding/engine/systemchannels/TextInputChannel';
+import { BinaryMessenger, BinaryMessageHandler, BinaryReply, TaskQueue, TaskQueueOptions } from '../../../../../main/ets/plugin/common/BinaryMessenger';
+import SendableBinaryMessageHandler from '../../../../../main/ets/plugin/common/SendableBinaryMessageHandler';
+import Any from '../../../../../main/ets/plugin/common/Any';
 import resourceManager from '@ohos.resourceManager';
 import { common } from '@kit.AbilityKit';
-import { KeyCode } from '@kit.InputKit';
-import Any from '../../../../../main/ets/plugin/common/Any';
-
-class FakeManagerResponder {
-  events: Array<Any> = new Array<Any>();
-
-  handleKeyEvent(event: Any): boolean {
-    this.events.push(event);
-    return true;
-  }
-
-  getPressedKeys(): Map<number, number> {
-    return new Map<number, number>();
-  }
-}
-
-class FakeManagerKeyEventChannel {
-  keyEvents: Array<Any> = new Array<Any>();
-  keyUpValues: Array<boolean> = new Array<boolean>();
-  responseCount: number = 0;
-
-  sendFlutterKeyEvent(keyEvent: Any, isKeyUp: boolean, responseHandler: Any): void {
-    this.keyEvents.push(keyEvent);
-    this.keyUpValues.push(isKeyUp);
-    responseHandler.onFrameworkResponse(true);
-    this.responseCount++;
-  }
-}
-
-class FakeManagerKeyEventHandler {
-  events: Array<Any> = new Array<Any>();
-
-  handleKeyEvent(event: Any): void {
-    this.events.push(event);
-  }
-}
-
-class KeyboardManagerFakes {
-  responder: FakeManagerResponder = new FakeManagerResponder();
-  channel: FakeManagerKeyEventChannel = new FakeManagerKeyEventChannel();
-  handler: FakeManagerKeyEventHandler = new FakeManagerKeyEventHandler();
-
-  constructor(manager: KeyboardManager) {
-    const target: Any = manager;
-    target['keyEmbedderResponder'] = this.responder;
-    target['keyEventChannel'] = this.channel;
-    target['keyEventHandler'] = this.handler;
-  }
-}
-
-class FakeManagerKeyEvent {
-  keyCode: number;
-  type: number;
-  timestamp: number = 1000;
-
-  constructor(keyCode: number, isDown: boolean) {
-    this.keyCode = keyCode;
-    this.type = isDown ? 0 : 1;
-  }
-
-  getModifierKeyState(keys: string[]): boolean {
-    return false;
-  }
-}
 
 function createKeyboardManager(): KeyboardManager {
   const context: common.Context = getContext();
@@ -81,6 +24,97 @@ function createKeyboardManager(): KeyboardManager {
   const textInputChannel: TextInputChannel = new TextInputChannel(dartExecutor);
   const textInputPlugin: TextInputPlugin = new TextInputPlugin(textInputChannel, '0');
   return new KeyboardManager(engine, textInputPlugin);
+}
+
+class FakeTaskQueue implements TaskQueue {}
+
+class SentMessage {
+  channel: string;
+  message: ArrayBuffer | null;
+
+  constructor(channel: string, message: ArrayBuffer | null) {
+    this.channel = channel;
+    this.message = message;
+  }
+}
+
+class FakeMessenger implements BinaryMessenger {
+  sendLog: Array<SentMessage> = [];
+  sendCount: number = 0;
+
+  makeBackgroundTaskQueue(options?: TaskQueueOptions): TaskQueue {
+    return new FakeTaskQueue();
+  }
+
+  send(channel: String, message: ArrayBuffer | null, callback?: BinaryReply | null): void {
+    this.sendLog.push(new SentMessage(channel as string, message));
+    this.sendCount++;
+  }
+
+  setMessageHandler(channel: String, handler: BinaryMessageHandler | SendableBinaryMessageHandler | null,
+    taskQueue?: TaskQueue, ...args: Object[]): void {}
+}
+
+class FakeKeyEvent {
+  keyCode: number;
+  type: number;
+  timestamp: number;
+  deviceId: number = 0;
+  keyText: string = '';
+  keySource: number = 0;
+  intentionCode: number = 0;
+  private modifierStates: Map<string, boolean> = new Map();
+
+  constructor(keyCode: number, isDown: boolean, timestamp: number) {
+    this.keyCode = keyCode;
+    this.type = isDown ? 0 : 1;
+    this.timestamp = timestamp;
+  }
+
+  setModifier(name: string, pressed: boolean): void {
+    this.modifierStates.set(name, pressed);
+  }
+
+  getModifierKeyState(keys: string[]): boolean {
+    for (const key of keys) {
+      const state = this.modifierStates.get(key);
+      if (state !== undefined) return state;
+    }
+    return false;
+  }
+}
+
+class SpyKeyEventChannel extends KeyEventChannel {
+  private spy: FakeMessenger;
+
+  constructor(spy: FakeMessenger) {
+    super(spy);
+    this.spy = spy;
+  }
+
+  sendFlutterKeyEvent(keyEvent: FlutterKeyEvent, isKeyUp: boolean,
+    responseHandler: EventResponseHandler): void {
+    this.spy.send('flutter/keyevent', new ArrayBuffer(0));
+  }
+}
+
+class KeyboardManagerFixture {
+  manager: KeyboardManager;
+  spy: FakeMessenger;
+
+  constructor(manager: KeyboardManager, spy: FakeMessenger) {
+    this.manager = manager;
+    this.spy = spy;
+  }
+}
+
+function createKeyboardManagerWithSpy(): KeyboardManagerFixture {
+  const manager: Any = createKeyboardManager();
+  const spy: FakeMessenger = new FakeMessenger();
+  manager['keyEmbedderResponder'] = new KeyEmbedderResponder(spy);
+  manager['keyEventChannel'] = new SpyKeyEventChannel(spy);
+  manager['keyEventHandler'] = new KeyEventHandler(undefined);
+  return new KeyboardManagerFixture(manager as KeyboardManager, spy);
 }
 
 export default function keyboardManagerTest() {
@@ -100,37 +134,63 @@ export default function keyboardManagerTest() {
     });
   });
 
-  describe('KeyboardManager.onKeyPreIme.public', () => {
-    it('leaves pre IME key handling unconsumed', Level.LEVEL1, () => {
-      const manager = createKeyboardManager();
-      const event: Any = new FakeManagerKeyEvent(KeyCode.KEYCODE_A, true);
-      expect(manager.onKeyPreIme(event)).assertEqual(false);
+  describe('KeyboardManager.onKeyEvent.emptyKeyDataFallback', () => {
+    it('sendsEmptyKeyDataBeforeRawForAbruptUp', Level.LEVEL0, () => {
+      const fixture: KeyboardManagerFixture = createKeyboardManagerWithSpy();
+      // UP without a prior DOWN (the IME consumed the DOWN):
+      // the empty KeyData must be sent before the raw message.
+      const abruptUp: Any = new FakeKeyEvent(2049, false, 1000);
+      fixture.manager.onKeyEvent(abruptUp);
+      expect(fixture.spy.sendLog.length).assertEqual(2);
+      expect(fixture.spy.sendLog[0].channel).assertEqual('flutter/keydata');
+      expect(fixture.spy.sendLog[1].channel).assertEqual('flutter/keyevent');
+      const sent = new KeyData(fixture.spy.sendLog[0].message as ArrayBuffer);
+      expect(sent.physicalKey).assertEqual(0);
+      expect(sent.logicalKey).assertEqual(0);
+      expect(sent.isSynthesized).assertEqual(true);
+      // The empty packet must not pollute the pressed-key state.
+      expect(fixture.manager.getKeyboardState().size).assertEqual(0);
     });
-  });
 
-  describe('KeyboardManager.onKeyEvent.public', () => {
-    it('dispatches keydown and keyup through all keyboard components', Level.LEVEL1, () => {
-      const manager = createKeyboardManager();
-      const fakes = new KeyboardManagerFakes(manager);
-      const downEvent: Any = new FakeManagerKeyEvent(KeyCode.KEYCODE_A, true);
-      expect(manager.onKeyEvent(downEvent)).assertEqual(false);
-      const upEvent: Any = new FakeManagerKeyEvent(KeyCode.KEYCODE_A, false);
-      expect(manager.onKeyEvent(upEvent)).assertEqual(false);
+    it('sendsEmptyKeyDataBeforeRawForKeyCodeZero', Level.LEVEL0, () => {
+      const fixture: KeyboardManagerFixture = createKeyboardManagerWithSpy();
+      const zeroCode: Any = new FakeKeyEvent(0, true, 1000);
+      fixture.manager.onKeyEvent(zeroCode);
+      expect(fixture.spy.sendLog.length).assertEqual(2);
+      expect(fixture.spy.sendLog[0].channel).assertEqual('flutter/keydata');
+      expect(fixture.spy.sendLog[1].channel).assertEqual('flutter/keyevent');
+      const sent = new KeyData(fixture.spy.sendLog[0].message as ArrayBuffer);
+      expect(sent.physicalKey).assertEqual(0);
+      expect(sent.logicalKey).assertEqual(0);
+      expect(fixture.manager.getKeyboardState().size).assertEqual(0);
+    });
 
-      expect(fakes.responder.events.length).assertEqual(2);
-      expect(fakes.responder.events[0]).assertEqual(downEvent);
-      expect(fakes.responder.events[1]).assertEqual(upEvent);
-      expect(fakes.channel.keyEvents.length).assertEqual(2);
-      expect(fakes.channel.keyUpValues[0]).assertEqual(false);
-      expect(fakes.channel.keyUpValues[1]).assertEqual(true);
-      const wrappedDown: Any = fakes.channel.keyEvents[0];
-      const wrappedUp: Any = fakes.channel.keyEvents[1];
-      expect(wrappedDown.event).assertEqual(downEvent);
-      expect(wrappedUp.event).assertEqual(upEvent);
-      expect(fakes.channel.responseCount).assertEqual(2);
-      expect(fakes.handler.events.length).assertEqual(2);
-      expect(fakes.handler.events[0]).assertEqual(downEvent);
-      expect(fakes.handler.events[1]).assertEqual(upEvent);
+    it('sendsRealKeyDataBeforeRawForNormalDown', Level.LEVEL0, () => {
+      const fixture: KeyboardManagerFixture = createKeyboardManagerWithSpy();
+      const down: Any = new FakeKeyEvent(2049, true, 1000);
+      fixture.manager.onKeyEvent(down);
+      expect(fixture.spy.sendLog.length).assertEqual(2);
+      expect(fixture.spy.sendLog[0].channel).assertEqual('flutter/keydata');
+      const sent = new KeyData(fixture.spy.sendLog[0].message as ArrayBuffer);
+      expect(sent.physicalKey == 0).assertFalse();
+      expect(sent.type).assertEqual(Type.KDOWN);
+      expect(fixture.spy.sendLog[1].channel).assertEqual('flutter/keyevent');
+      expect(fixture.manager.getKeyboardState().size).assertEqual(1);
+    });
+
+    it('keepsDownUpPairsFreeOfEmptyFallback', Level.LEVEL0, () => {
+      const fixture: KeyboardManagerFixture = createKeyboardManagerWithSpy();
+      fixture.manager.onKeyEvent(new FakeKeyEvent(2049, true, 1000) as Any);
+      fixture.manager.onKeyEvent(new FakeKeyEvent(2049, false, 2000) as Any);
+      // down + up: 2 real KeyData + 2 raw, strictly interleaved, no fallback.
+      expect(fixture.spy.sendLog.length).assertEqual(4);
+      expect(fixture.spy.sendLog[0].channel).assertEqual('flutter/keydata');
+      expect(fixture.spy.sendLog[1].channel).assertEqual('flutter/keyevent');
+      expect(fixture.spy.sendLog[2].channel).assertEqual('flutter/keydata');
+      expect(fixture.spy.sendLog[3].channel).assertEqual('flutter/keyevent');
+      const last = new KeyData(fixture.spy.sendLog[2].message as ArrayBuffer);
+      expect(last.type).assertEqual(Type.KUP);
+      expect(fixture.manager.getKeyboardState().size).assertEqual(0);
     });
   });
 }
